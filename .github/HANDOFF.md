@@ -46,9 +46,9 @@ This repo has no secret or personal files to copy over. Everything it needs is i
   right-click → Open / `xattr -cr` step.
 - `"publish": null` in `package.json` is deliberate: builds carry no auto-update feed.
 
-## Current state (v0.2.0)
+## Current state (v0.2.1)
 
-- Release `v0.2.0` has the Windows installer and both Mac dmgs, all built from the tagged commit.
+- Release `v0.2.1` has the Windows installer and both Mac dmgs, all built from the tagged commit.
 - `npm run dist` needs a checkout outside OneDrive.
 - Discord status is built but hidden until `CLIENT_ID` in `electron/discord.cjs` is set.
 - The app used to be called **Lumen**. Don't add that name back.
