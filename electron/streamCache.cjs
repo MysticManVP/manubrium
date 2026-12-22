@@ -8,7 +8,12 @@
 const MB = 1024 * 1024;
 const CHUNK = 512 * 1024;
 const MAX_WINDOWS = 2; // main playback window + one for container probes (e.g. moov at end)
-const IDLE_MS = 20_000;
+// Exported so tests can shorten them.
+const timing = {
+  idle: 20_000, // how long a window nobody is reading is kept (e.g. to seek back into)
+  stall: 15_000, // no bytes from the server for this long → reconnect
+  retry: [500, 1000, 2000, 4000, 8000], // waits between reconnects; reset once bytes flow again
+};
 
 class Window {
   constructor(url, startPos, maxBytes) {
@@ -23,6 +28,8 @@ class Window {
     this.type = 'application/octet-stream';
     this.done = false;
     this.error = null;
+    this.gone = null; // 'evicted' | 'closed' once destroyed
+    this.readers = 0; // open responses; a paused player keeps its response open
     this.waiters = [];
     this.resume = null;
     this.lastUsed = Date.now();
@@ -37,8 +44,29 @@ class Window {
     w.forEach((r) => r());
   }
 
+  _wake() {
+    const r = this.resume;
+    this.resume = null;
+    r?.();
+  }
+
+  acquire() {
+    this.readers++;
+    this.lastUsed = Date.now();
+    this._wake();
+  }
+
+  release() {
+    this.readers--;
+    this.lastUsed = Date.now();
+  }
+
+  _fetch(pos) {
+    return fetch(this.url, { headers: { Range: `bytes=${pos}-` }, signal: this.ctrl.signal });
+  }
+
   async _run(pos) {
-    const res = await fetch(this.url, { headers: { Range: `bytes=${pos}-` }, signal: this.ctrl.signal });
+    const res = await this._fetch(pos);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     this.type = res.headers.get('content-type') || this.type;
     const cr = res.headers.get('content-range');
@@ -51,24 +79,60 @@ class Window {
       this.winStart = this.winEnd = this.readPos = 0;
       this.total = len;
     }
-    this._pump(res.body.getReader()).catch((e) => {
-      if (e.name !== 'AbortError') this.error = e;
-      this._notify();
-    });
+    this._download(res.body.getReader());
+  }
+
+  /** Keeps the window filling, reconnecting where it left off when the connection drops. */
+  async _download(reader) {
+    let failures = 0;
+    for (;;) {
+      const from = this.winEnd;
+      try {
+        if (!reader) {
+          const res = await this._fetch(from);
+          // only a 206 continues at the byte we need
+          if (res.status !== 206) {
+            res.body?.cancel().catch(() => {});
+            throw new Error(`HTTP ${res.status}`);
+          }
+          reader = res.body.getReader();
+        }
+        await this._pump(reader);
+        if (this.gone) return;
+        if (this.total != null && this.winEnd < this.total) throw new Error('connection closed early');
+        this.done = true;
+        this._notify();
+        return;
+      } catch (e) {
+        reader?.cancel().catch(() => {});
+        reader = null;
+        if (this.gone) return;
+        if (this.winEnd > from) failures = 0;
+        if (failures >= timing.retry.length) {
+          this.error = e;
+          this._notify();
+          return;
+        }
+        await new Promise((r) => setTimeout(r, timing.retry[failures++]));
+        if (this.gone) return;
+      }
+    }
   }
 
   async _pump(reader) {
     for (;;) {
-      while (this.winEnd - this.readPos >= this.max && !this.ctrl.signal.aborted) {
+      // Pause when full, or when nobody is reading (after a seek elsewhere) so an abandoned
+      // download doesn't compete with the one the player is waiting for.
+      while (!this.gone && (this.readers === 0 || this.winEnd - this.readPos >= this.max)) {
         await new Promise((r) => (this.resume = r));
       }
-      if (this.ctrl.signal.aborted) return reader.cancel().catch(() => {});
-      const { done, value } = await reader.read();
-      if (done) {
-        this.done = true;
-        this._notify();
-        return;
-      }
+      if (this.gone) return;
+      let timer;
+      const stalled = new Promise((_, rej) => {
+        timer = setTimeout(() => rej(new Error('stalled')), timing.stall);
+      });
+      const { done, value } = await Promise.race([reader.read(), stalled]).finally(() => clearTimeout(timer));
+      if (done || this.gone) return;
       this.chunks.push({ start: this.winEnd, buf: Buffer.from(value.buffer, value.byteOffset, value.byteLength) });
       this.winEnd += value.byteLength;
       this._trim();
@@ -86,15 +150,16 @@ class Window {
   }
 
   covers(pos) {
-    return !this.error && pos >= this.winStart && pos <= this.winEnd + 2 * MB;
+    return !this.error && !this.gone && pos >= this.winStart && pos <= this.winEnd + 2 * MB;
   }
 
   async read(pos, maxLen) {
     this.lastUsed = Date.now();
     for (;;) {
-      if (this.error) throw this.error;
+      if (this.gone) throw new Error(this.gone);
       if (pos < this.winStart) throw new Error('evicted');
-      if (pos < this.winEnd) break;
+      if (pos < this.winEnd) break; // buffered bytes are good even if the connection has failed
+      if (this.error) throw this.error;
       if (this.done || (this.total != null && pos >= this.total)) return null;
       await new Promise((r) => this.waiters.push(r));
     }
@@ -110,19 +175,17 @@ class Window {
     const off = pos - c.start;
     const out = c.buf.subarray(off, Math.min(c.buf.length, off + maxLen));
     this.readPos = pos + out.length;
-    if (this.resume) {
-      const r = this.resume;
-      this.resume = null;
-      r();
-    }
+    this._wake();
     this._trim();
     return out;
   }
 
-  destroy() {
+  /** 'evicted': a reader may carry on in a new window. 'closed': playback is over. */
+  destroy(reason = 'evicted') {
+    this.gone = reason;
     this.ctrl.abort();
     this.chunks = [];
-    if (this.resume) this.resume();
+    this._wake();
     this._notify();
   }
 
@@ -144,30 +207,37 @@ function pickWindow(url, pos, maxBytes) {
   let w = list.find((x) => x.covers(pos));
   if (w && w.max !== maxBytes) {
     w.max = maxBytes;
-    if (w.resume) w.resume();
+    w._wake();
   }
   if (!w) {
     w = new Window(url, pos, maxBytes);
+    // make room: windows nobody is reading go first, then the least recently used
+    list.sort((a, b) => !!b.readers - !!a.readers || b.lastUsed - a.lastUsed);
+    while (list.length >= MAX_WINDOWS) list.pop().destroy();
     list.push(w);
-    list.sort((a, b) => b.lastUsed - a.lastUsed);
-    while (list.length > MAX_WINDOWS) list.pop().destroy();
+    // a window that never connected must not answer the next attempt
+    w.ready.catch(() => {
+      const i = list.indexOf(w);
+      if (i >= 0) list.splice(i, 1);
+    });
   }
   w.lastUsed = Date.now();
   return w;
 }
 
-setInterval(() => {
+function sweep() {
   const now = Date.now();
   for (const [url, list] of windows) {
     for (const w of [...list]) {
-      if (now - w.lastUsed > IDLE_MS) {
+      if (w.readers === 0 && now - w.lastUsed > timing.idle) {
         w.destroy();
         list.splice(list.indexOf(w), 1);
       }
     }
     if (!list.length) windows.delete(url);
   }
-}, 5000).unref?.();
+}
+setInterval(sweep, 5000).unref?.();
 
 async function handle(request) {
   const u = new URL(request.url);
@@ -177,14 +247,22 @@ async function handle(request) {
   const start = range ? Number(range[1]) : 0;
 
   let w = pickWindow(target, start, maxBytes);
+  w.acquire();
+  let open = true;
+  const finish = () => {
+    if (open) w.release();
+    open = false;
+  };
   try {
     await w.ready;
   } catch (e) {
+    finish();
     return new Response(String(e.message || e), { status: 502 });
   }
   const total = w.total;
   const end = range && range[2] ? Math.min(Number(range[2]), total - 1) : total != null ? total - 1 : null;
   if (total != null && start >= total) {
+    finish();
     return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${total}` } });
   }
 
@@ -192,25 +270,36 @@ async function handle(request) {
   const body = new ReadableStream(
     {
       async pull(controller) {
+        const close = () => {
+          finish();
+          controller.close();
+        };
         try {
-          if (end != null && pos > end) return controller.close();
+          if (end != null && pos > end) return close();
           const want = end != null ? Math.min(CHUNK, end - pos + 1) : CHUNK;
           let buf;
           try {
             buf = await w.read(pos, want);
           } catch (e) {
-            if (e.message !== 'evicted') throw e;
+            if (e.message !== 'evicted' || !open) throw e;
+            w.release();
             w = pickWindow(target, pos, maxBytes);
+            w.acquire();
             await w.ready;
             buf = await w.read(pos, want);
           }
-          if (!buf || !buf.length) return controller.close();
+          if (!open) return;
+          if (!buf || !buf.length) return close();
           pos += buf.length;
           controller.enqueue(new Uint8Array(buf));
         } catch (e) {
+          if (!open) return;
+          finish();
           controller.error(e);
         }
       },
+      // the player dropped this response (seek, or leaving playback)
+      cancel: finish,
     },
     { highWaterMark: 0 },
   );
@@ -231,8 +320,8 @@ function stats() {
 }
 
 function clearAll() {
-  for (const list of windows.values()) list.forEach((w) => w.destroy());
+  for (const list of windows.values()) list.forEach((w) => w.destroy('closed'));
   windows.clear();
 }
 
-module.exports = { handle, stats, clearAll };
+module.exports = { handle, stats, clearAll, sweep, timing };

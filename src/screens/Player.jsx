@@ -74,6 +74,10 @@ export function Player({ id, query }) {
   const startedRef = useRef(new Set());
   const hideTimer = useRef(null);
   const seekRef = useRef(null);
+  const elRef = useRef(null); // the <video>, still reachable while unmounting (React clears videoRef first)
+  const netRetries = useRef(0);
+  const loadRef = useRef(null); // AbortController of the current load()
+  const pendingRef = useRef(null); // where playback is about to start, until the video gets there
 
   const [item, setItem] = useState(null);
   const [desc, setDesc] = useState(null);
@@ -106,15 +110,16 @@ export function Player({ id, query }) {
   }, []);
 
   // ---------- reporting ----------
+  const position = useCallback(() => pendingRef.current ?? elRef.current?.currentTime ?? 0, []);
   const report = useCallback(() => {
-    const v = videoRef.current;
+    const v = elRef.current;
     const d = descRef.current;
     if (!v || !d) return null;
     return {
       ItemId: id,
       MediaSourceId: d.mediaSourceId,
       PlaySessionId: d.playSessionId,
-      PositionTicks: Math.round(v.currentTime * TICKS),
+      PositionTicks: Math.round(position() * TICKS),
       IsPaused: v.paused,
       IsMuted: v.muted,
       VolumeLevel: Math.round(v.volume * 100),
@@ -123,7 +128,7 @@ export function Player({ id, query }) {
       SubtitleStreamIndex: d.subIndex ?? -1,
       CanSeek: true,
     };
-  }, [id]);
+  }, [id, position]);
 
   const teardown = useCallback((final) => {
     const d = descRef.current;
@@ -137,12 +142,21 @@ export function Player({ id, query }) {
 
   // ---------- load / reload ----------
   const load = useCallback(
-    async ({ startSec = 0, audio, sub, forceTranscode = false, maxBitrate = 0, keepItem, noCache = false } = {}) => {
-      const v = videoRef.current;
+    async ({ startSec = 0, audio, sub, forceTranscode = false, maxBitrate = 0, keepItem, noCache = false, play } = {}) => {
+      const v = elRef.current;
+      // A newer load (or leaving the player) cancels this one.
+      loadRef.current?.abort();
+      const ctrl = new AbortController();
+      loadRef.current = ctrl;
+      const { signal } = ctrl;
+      // switching tracks or quality while paused stays paused
+      const autoplay = play ?? !(keepItem && descRef.current && v.paused);
+      pendingRef.current = startSec;
       setWaiting(true);
       setError('');
       try {
         const it = keepItem || (await getItem(id));
+        if (signal.aborted) return;
         if (!keepItem) setItem(it);
         const ask = (o) =>
           getPlaybackInfo(id, {
@@ -154,6 +168,7 @@ export function Player({ id, query }) {
             maxBitrate: maxBitrate || undefined,
           });
         let info = await ask({ audio, sub, force: forceTranscode });
+        if (signal.aborted) return;
         if (info.ErrorCode) throw new Error(`Playback error: ${info.ErrorCode}`);
         let d = resolveSource(id, info, descRef.current?.mediaSourceId || query.ms);
         let pendingAudio = null;
@@ -164,11 +179,15 @@ export function Player({ id, query }) {
           const audioChange = pick.audio != null && pick.audio !== (d.source.DefaultAudioStreamIndex ?? pick.audio);
           const subStream = (d.source.MediaStreams || []).find((s) => s.Index === pick.sub);
           const needsBurn = subStream?.DeliveryMethod === 'Encode';
+          // The server may have picked an image subtitle on its own and be burning it in.
+          const burned = d.method === 'Transcode' && /SubtitleMethod=Encode/i.test(d.source.TranscodingUrl || '');
+          const unwantedBurn = burned && !needsBurn;
           const canSwitchInPlace = d.method !== 'Transcode' && 'audioTracks' in HTMLMediaElement.prototype;
-          if (needsBurn || (audioChange && !canSwitchInPlace)) {
+          if (needsBurn || unwantedBurn || (audioChange && !canSwitchInPlace)) {
             // let the server prepare the stream with the right tracks (video still copied when possible)
-            if (audioChange && d.method !== 'Transcode') forceTranscode = true;
+            if (audioChange && d.method !== 'Transcode') forceTranscode = 'audio';
             info = await ask({ audio: pick.audio, sub: pick.sub, force: forceTranscode });
+            if (signal.aborted) return;
             if (info.ErrorCode) throw new Error(`Playback error: ${info.ErrorCode}`);
             d = resolveSource(id, info, descRef.current?.mediaSourceId || query.ms);
           } else if (audioChange) {
@@ -185,6 +204,8 @@ export function Player({ id, query }) {
         d.forced = forceTranscode;
 
         teardown(false);
+        // the old stream may have cleared this, or the viewer may have moved it, while we were asking
+        startSec = pendingRef.current ??= startSec;
         descRef.current = d;
         setDesc(d);
         setAudioIndex(d.audioIndex);
@@ -194,9 +215,9 @@ export function Player({ id, query }) {
         if (d.hls && Hls.isSupported()) {
           const hls = new Hls({
             startPosition: startSec,
-            // With a manual buffer size, the MB limit governs instead of seconds.
+            // hls.js fills to whichever is larger, so keep the seconds low and let the MB limit govern.
             maxBufferSize: bufferMB > 0 ? bufferMB * 1024 * 1024 : 60 * 1024 * 1024,
-            maxBufferLength: bufferMB > 0 ? 600 : 40,
+            maxBufferLength: 40,
             maxMaxBufferLength: bufferMB > 0 ? 1200 : 180,
             backBufferLength: 90,
             enableWorker: true,
@@ -204,54 +225,75 @@ export function Player({ id, query }) {
             startFragPrefetch: true,
           });
           hlsRef.current = hls;
+          let recoveries = []; // times of recent recovery attempts
+          let manifestReady = false;
+          hls.on(Hls.Events.MANIFEST_PARSED, () => (manifestReady = true));
           hls.on(Hls.Events.ERROR, (_e, data) => {
-            if (!data.fatal) return;
-            if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
-            else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
-            else setError('Stream failed: ' + data.details);
+            if (!data.fatal || signal.aborted) return;
+            const now = Date.now();
+            recoveries = recoveries.filter((t) => now - t < 60_000);
+            const network = data.type === Hls.ErrorTypes.NETWORK_ERROR;
+            if (recoveries.length >= (manifestReady ? 4 : 2) || (!network && data.type !== Hls.ErrorTypes.MEDIA_ERROR)) {
+              hls.stopLoad();
+              setError('Stream failed: ' + data.details);
+              setWaiting(false);
+              return;
+            }
+            recoveries.push(now);
+            if (!network) return hls.recoverMediaError();
+            setTimeout(() => {
+              if (signal.aborted) return;
+              // without a manifest there is nothing for startLoad() to resume
+              if (manifestReady) hls.startLoad();
+              else hls.loadSource(d.url);
+            }, 1000 * recoveries.length);
           });
           hls.loadSource(d.url);
           hls.attachMedia(v);
         } else {
           d.proxied = !!window.manubrium?.isElectron && bufferMB > 0 && !noCache;
           v.src = d.proxied ? `manubrium-stream://cache/?u=${encodeURIComponent(d.url)}&mb=${bufferMB}` : d.url;
-          if (startSec > 0) {
-            const onMeta = () => {
-              v.currentTime = startSec;
-              v.removeEventListener('loadedmetadata', onMeta);
-            };
-            v.addEventListener('loadedmetadata', onMeta);
-          }
+          const once = { once: true, signal };
+          v.addEventListener(
+            'loadedmetadata',
+            () => {
+              if (pendingRef.current) v.currentTime = pendingRef.current;
+            },
+            once,
+          );
           if (pendingAudio != null) {
             const onTracks = () => {
-              v.removeEventListener('loadedmetadata', onTracks);
               if (switchAudioInPlace(v, d, pendingAudio)) return;
               // the player couldn't switch tracks itself: have the server send the right audio
-              load({ startSec: v.currentTime || startSec, audio: pendingAudio, sub: d.subIndex, forceTranscode: true, keepItem: it });
+              load({ startSec: position() || startSec, audio: pendingAudio, sub: d.subIndex, forceTranscode: 'audio', keepItem: it, play: autoplay });
             };
-            v.addEventListener('loadedmetadata', onTracks);
+            v.addEventListener('loadedmetadata', onTracks, once);
           }
         }
-        v.play().catch(() => {});
+        if (autoplay) v.play().catch(() => {});
 
         if (!startedRef.current.has(d.playSessionId)) {
           startedRef.current.add(d.playSessionId);
           setTimeout(() => {
+            if (descRef.current !== d || !elRef.current) return;
             const b = report();
             if (b) reportStart(b);
           }, 500);
         }
         return d;
       } catch (e) {
+        if (signal.aborted) return;
         setError(e.message || String(e));
         setWaiting(false);
       }
     },
-    [id, query.ms, report, teardown],
+    [id, query.ms, report, position, teardown],
   );
 
   // initial load
   useEffect(() => {
+    const v = videoRef.current;
+    elRef.current = v;
     descRef.current = null;
     startedRef.current = new Set();
     setItem(null);
@@ -261,12 +303,11 @@ export function Player({ id, query }) {
     load({ startSec: start });
     getMediaSegments(id).then(setSegments);
     return () => {
+      loadRef.current?.abort();
       teardown(true);
-      const v = videoRef.current;
-      if (v) {
-        v.removeAttribute('src');
-        v.load();
-      }
+      elRef.current = null;
+      v.removeAttribute('src');
+      v.load();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
@@ -279,7 +320,7 @@ export function Player({ id, query }) {
   useEffect(() => {
     const t = setInterval(() => {
       const b = report();
-      if (b && !videoRef.current.paused) reportProgress(b);
+      if (b && !b.IsPaused) reportProgress(b);
     }, 10000);
     return () => clearInterval(t);
   }, [report]);
@@ -360,11 +401,19 @@ export function Player({ id, query }) {
         const b = report();
         if (b) reportProgress(b);
       },
-      playing: () => setWaiting(false),
+      playing: () => {
+        pendingRef.current = null;
+        netRetries.current = 0;
+        setWaiting(false);
+      },
       waiting: () => setWaiting(true),
       seeking: () => setWaiting(true),
       seeked: () => setWaiting(false),
-      canplay: () => setWaiting(false),
+      canplay: () => {
+        // paused reloads never fire "playing"; HLS can be ready before it has jumped to the start point
+        if (Math.abs(v.currentTime - (pendingRef.current ?? 0)) < 5) pendingRef.current = null;
+        setWaiting(false);
+      },
       timeupdate: () => {
         setTime(v.currentTime);
         if (v.buffered.length) {
@@ -385,15 +434,25 @@ export function Player({ id, query }) {
       error: () => {
         const d = descRef.current;
         if (!d || !v.error || v.error.code === 1 || !v.currentSrc) return;
-        const pos = v.currentTime || (query.t ? Number(query.t) / TICKS : 0);
+        const pos = position();
+        const network = v.error.code === 2;
         if (d.proxied) {
           // Cache layer failed → stream straight from the server, still direct play.
           flash('Read-ahead cache unavailable — streaming directly');
           load({ startSec: pos, audio: d.audioIndex, sub: d.subIndex, forceTranscode: d.forced, maxBitrate: quality, keepItem: item, noCache: true });
+        } else if (network && !hlsRef.current) {
+          // The connection dropped. The file itself is fine, so retry it rather than transcode.
+          if (netRetries.current >= 5) return setError('The connection to the server was lost.');
+          setWaiting(true);
+          const { signal } = loadRef.current;
+          setTimeout(
+            () => !signal.aborted && load({ startSec: pos, audio: d.audioIndex, sub: d.subIndex, forceTranscode: d.forced, maxBitrate: quality, keepItem: item, noCache: true }),
+            1000 * 2 ** netRetries.current++,
+          );
         } else if (d.method !== 'Transcode') {
           // Direct play failed in the decoder → transparently fall back to a transcode.
           flash('Direct play failed — switching to transcode');
-          load({ startSec: v.currentTime || (query.t ? Number(query.t) / TICKS : 0), audio: d.audioIndex, sub: d.subIndex, forceTranscode: true, keepItem: item });
+          load({ startSec: pos, audio: d.audioIndex, sub: d.subIndex, forceTranscode: true, keepItem: item });
         } else if (!hlsRef.current) {
           setError('This file could not be played.');
         }
@@ -403,7 +462,7 @@ export function Player({ id, query }) {
     v.volume = volume;
     return () => Object.entries(h).forEach(([k, fn]) => off(k, fn));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [report, load, item, flash, quality]);
+  }, [report, load, position, item, flash, quality]);
 
   // ---------- duration fallback (some direct streams report Infinity) ----------
   const total = duration || (item?.RunTimeTicks ? item.RunTimeTicks / TICKS : 0);
@@ -445,12 +504,15 @@ export function Player({ id, query }) {
   const seekTo = useCallback(
     (t) => {
       const v = videoRef.current;
-      v.currentTime = Math.max(0, Math.min(t, (total || v.duration) - 0.5));
-      setTime(v.currentTime);
+      const to = Math.max(0, Math.min(t, (total || v.duration || Infinity) - 0.5));
+      // still starting up: just move the start point
+      if (pendingRef.current !== null) pendingRef.current = to;
+      if (v.readyState > 0) v.currentTime = to;
+      setTime(to);
     },
     [total],
   );
-  const seekBy = useCallback((d) => seekTo(videoRef.current.currentTime + d), [seekTo]);
+  const seekBy = useCallback((d) => seekTo(position() + d), [seekTo, position]);
 
   const toggleFullscreen = useCallback(() => {
     if (document.fullscreenElement) document.exitFullscreen();
@@ -485,9 +547,9 @@ export function Player({ id, query }) {
         return;
       }
       // A direct stream always carries the file's default track, so ask the server for this one.
-      load({ startSec: v.currentTime, audio: idx, sub: d.subIndex, forceTranscode: d.forced || d.method !== 'Transcode', maxBitrate: quality, keepItem: item });
+      load({ startSec: position(), audio: idx, sub: d.subIndex, forceTranscode: d.forced || (d.method !== 'Transcode' && 'audio'), maxBitrate: quality, keepItem: item });
     },
-    [load, quality, item],
+    [load, position, quality, item],
   );
 
   const pickSub = useCallback(
@@ -499,13 +561,13 @@ export function Player({ id, query }) {
       const needsBurn = stream && stream.DeliveryMethod === 'Encode';
       if (needsBurn || d.burnSub) {
         if (needsBurn) flash('Image subtitles need burn-in — transcoding');
-        load({ startSec: videoRef.current.currentTime, audio: d.audioIndex, sub: idx, forceTranscode: d.forced, maxBitrate: quality, keepItem: item });
+        load({ startSec: position(), audio: d.audioIndex, sub: idx, forceTranscode: d.forced, maxBitrate: quality, keepItem: item });
         return;
       }
       d.subIndex = idx;
       setSubIndex(idx);
     },
-    [load, quality, item, flash],
+    [load, position, quality, item, flash],
   );
 
   const pickQuality = useCallback(
@@ -513,9 +575,9 @@ export function Player({ id, query }) {
       setMenu(null);
       setQuality(bitrate);
       const d = descRef.current;
-      load({ startSec: videoRef.current.currentTime, audio: d?.audioIndex, sub: d?.subIndex, maxBitrate: bitrate, keepItem: item });
+      load({ startSec: position(), audio: d?.audioIndex, sub: d?.subIndex, maxBitrate: bitrate, keepItem: item });
     },
-    [load, item],
+    [load, position, item],
   );
 
   // ---------- keyboard ----------
@@ -607,6 +669,10 @@ export function Player({ id, query }) {
     if (menu !== 'info') return;
     const tick = async () => {
       const v = videoRef.current;
+      if (!v) return;
+      let end = v.currentTime;
+      for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= end + 0.5 && v.buffered.end(i) > end) end = v.buffered.end(i);
+      const ahead = end - v.currentTime;
       const q = v.getVideoPlaybackQuality?.();
       const c = descRef.current?.proxied ? await window.manubrium?.cacheStats?.() : null;
       const hls = hlsRef.current;
@@ -614,7 +680,7 @@ export function Player({ id, query }) {
       if (hls && v.buffered.length) {
         // rough: seconds buffered ahead × stream bitrate
         const br = descRef.current?.source?.Bitrate || 0;
-        hlsBytes = br ? (Math.max(0, buffered - v.currentTime) * br) / 8 : null;
+        hlsBytes = br ? (ahead * br) / 8 : null;
       }
       const toMB = (b) => (b / 1048576).toFixed(0);
       setStats({
@@ -627,32 +693,40 @@ export function Player({ id, query }) {
               : null,
         res: `${v.videoWidth}×${v.videoHeight}`,
         dropped: q ? `${q.droppedVideoFrames} / ${q.totalVideoFrames}` : '—',
-        ahead: Math.max(0, buffered - v.currentTime).toFixed(1) + 's',
+        ahead: ahead.toFixed(1) + 's',
       });
     };
     tick();
     const t = setInterval(tick, 1000);
     return () => clearInterval(t);
-  }, [menu, buffered]);
+  }, [menu]);
 
   // ---------- seek bar ----------
-  const trick = useMemo(() => trickplayFor(item, desc?.mediaSourceId), [item, desc?.mediaSourceId]);
+  const trick = useMemo(() => (desc ? trickplayFor(item, desc.mediaSourceId) : null), [item, desc?.mediaSourceId]);
   const [sheetUrls, setSheetUrls] = useState({});
   useEffect(() => {
     setSheetUrls({});
-    if (!trick) return;
+    return () => trick?.dispose();
+  }, [trick]);
+  // Preview sheets load when pointed at (plus their neighbours), not all at startup.
+  const hoverSheet =
+    hover && trick
+      ? Math.floor(Math.min(trick.ThumbnailCount - 1, Math.floor((hover.t * 1000) / trick.Interval)) / (trick.TileWidth * trick.TileHeight))
+      : null;
+  useEffect(() => {
+    if (hoverSheet === null) return;
     let alive = true;
-    for (let i = 0; i < trick.sheets; i++) {
+    for (const i of [hoverSheet, hoverSheet + 1, hoverSheet - 1]) {
+      if (i < 0 || i >= trick.sheets) continue;
       trick
         .load(i)
-        .then((u) => alive && setSheetUrls((s) => ({ ...s, [i]: u })))
+        .then((u) => alive && setSheetUrls((s) => (s[i] === u ? s : { ...s, [i]: u })))
         .catch(() => {});
     }
     return () => {
       alive = false;
-      trick.dispose();
     };
-  }, [trick]);
+  }, [trick, hoverSheet]);
   const posFromEvent = (e) => {
     const r = seekRef.current.getBoundingClientRect();
     const x = Math.max(0, Math.min(e.clientX - r.left, r.width));
@@ -686,11 +760,10 @@ export function Player({ id, query }) {
   if (hover && trick) {
     const idx = Math.min(trick.ThumbnailCount - 1, Math.floor((hover.t * 1000) / trick.Interval));
     const per = trick.TileWidth * trick.TileHeight;
-    const sheet = Math.floor(idx / per);
     const within = idx % per;
     const scale = 220 / trick.Width;
     thumb = {
-      url: sheetUrls[sheet],
+      url: sheetUrls[hoverSheet],
       w: trick.Width * scale,
       h: trick.Height * scale,
       bx: -(within % trick.TileWidth) * trick.Width * scale,
@@ -756,7 +829,7 @@ export function Player({ id, query }) {
           <strong>Playback failed</strong>
           <p>{error}</p>
           <div className="actions">
-            <button className="btn btn-primary" onClick={() => load({ startSec: time, forceTranscode: true, keepItem: item })}>
+            <button className="btn btn-primary" onClick={() => load({ startSec: position(), forceTranscode: true, keepItem: item || undefined, play: true })}>
               Try transcoding
             </button>
             <button className="btn btn-glass" onClick={exit}>

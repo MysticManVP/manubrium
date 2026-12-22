@@ -28,7 +28,11 @@ export function Auth({ onCancel }) {
       setUsers(await getPublicUsers(url).catch(() => []));
       setStep('login');
     } catch {
-      setError('Could not reach a Jellyfin server at that address.');
+      setError(
+        /^https?:\/\//i.test(server.trim())
+          ? 'Could not reach a Jellyfin server at that address.'
+          : 'Could not reach a Jellyfin server there over https. If yours has no https (common on a home network), type http:// in front of the address.',
+      );
     } finally {
       setBusy(false);
     }
@@ -40,8 +44,14 @@ export function Auth({ onCancel }) {
     setError('');
     try {
       await login(info.url, username, password);
-    } catch {
-      setError('Wrong username or password.');
+    } catch (err) {
+      setError(
+        err.status === 401
+          ? 'Wrong username or password.'
+          : err.status
+            ? `The server refused the sign-in (${err.message}).`
+            : 'Could not reach the server. Check your connection and try again.',
+      );
       setBusy(false);
     }
   }

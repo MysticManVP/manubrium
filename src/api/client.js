@@ -132,6 +132,7 @@ export function buildUrl(path, query, server = auth?.server) {
 }
 
 export async function request(path, { method = 'GET', query, body, server, token, signal, device } = {}) {
+  const from = auth?.key; // the account this request belongs to, even if the user switches meanwhile
   const srv = server ?? auth?.server;
   const tok = token ?? (server ? undefined : auth?.token);
   // requests to a specific server without a token are sign-in steps: use the new account's device id
@@ -145,15 +146,15 @@ export async function request(path, { method = 'GET', query, body, server, token
     },
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (res.status === 401 && auth && !server) {
+  if (res.status === 401 && from && !server) {
     console.warn('[manubrium] 401 from', path, '- signing this account out');
     // this account's session was revoked: forget only this one, keep the others
-    dropAccount(auth.key);
+    dropAccount(from);
     throw new Error('Session expired — please sign in again.');
   }
   if (!res.ok) {
     const text = await res.text().catch(() => '');
-    throw new Error(text && text.length < 200 ? text : `${res.status} ${res.statusText}`);
+    throw Object.assign(new Error(text && text.length < 200 ? text : `${res.status} ${res.statusText}`), { status: res.status });
   }
   const text = await res.text();
   return text ? JSON.parse(text) : null;

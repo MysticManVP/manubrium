@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { getResume, getNextUp, getLatest, getItems, imageFor } from '../api/client.js';
 import { Row } from '../components/Row.jsx';
 import { Img } from '../components/Img.jsx';
+import { Problem } from '../components/Problem.jsx';
 import { openItem, playItem } from '../components/Card.jsx';
 import { IconInfo, IconPlay, IconStar } from '../components/Icons.jsx';
 import { runtime } from '../lib/format.js';
@@ -62,7 +63,7 @@ function Hero({ items }) {
   );
 }
 
-export function Home({ views }) {
+export function Home({ views, offline, onRetry }) {
   const [resume, setResume] = useState([]);
   const [nextUp, setNextUp] = useState([]);
   const [latest, setLatest] = useState({});
@@ -93,6 +94,12 @@ export function Home({ views }) {
       );
   }, [views]);
 
+  if (offline)
+    return (
+      <div className="page home" style={{ paddingTop: 'var(--topbar)' }}>
+        <Problem onRetry={onRetry} />
+      </div>
+    );
   return (
     <div className="page home">
       <Hero items={hero} />

@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getItem, getSeasons, getEpisodes, getSimilar, getItems, imageFor, personImage, setPlayed, setFavorite, getNextUp, request, getAuth } from '../api/client.js';
 import { getPlaybackInfo, resolveSource, reasonLabel } from '../api/playback.js';
+import { Problem } from '../components/Problem.jsx';
 import { Img } from '../components/Img.jsx';
 import { Row } from '../components/Row.jsx';
 import { Card, openItem, playItem } from '../components/Card.jsx';
@@ -50,27 +51,47 @@ function PlayMethod({ item }) {
   );
 }
 
-function EpisodeList({ series, seasonId: initialSeason }) {
+function EpisodeList({ series, seasonId: initialSeason, watchedAt }) {
   const [seasons, setSeasons] = useState([]);
   const [season, setSeason] = useState(initialSeason);
   const [episodes, setEpisodes] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
+    let alive = true;
     getSeasons(series.Id).then((r) => {
+      if (!alive) return;
       const list = r.Items || [];
       setSeasons(list);
+      if (season && list.find((s) => s.Id === season)) return; // refreshed, or already chosen
       if (!initialSeason || !list.find((s) => s.Id === initialSeason)) {
         const firstUnwatched = list.find((s) => !s.UserData?.Played && s.IndexNumber > 0) || list.find((s) => s.IndexNumber > 0) || list[0];
         setSeason(firstUnwatched?.Id);
       }
-    });
-  }, [series.Id]);
+    }).catch(() => alive && setFailed(true));
+    return () => {
+      alive = false;
+    };
+  }, [series.Id, attempt, watchedAt]);
 
+  const shown = useRef(null); // season the current list belongs to
   useEffect(() => {
     if (!season) return;
-    setEpisodes(null);
-    getEpisodes(series.Id, season).then((r) => setEpisodes(r.Items || []));
-  }, [season, series.Id]);
+    let alive = true; // a slower answer for a season you've left must not replace this one
+    setFailed(false);
+    if (shown.current !== season) setEpisodes(null);
+    getEpisodes(series.Id, season)
+      .then((r) => {
+        if (!alive) return;
+        shown.current = season;
+        setEpisodes(r.Items || []);
+      })
+      .catch(() => alive && setFailed(true));
+    return () => {
+      alive = false;
+    };
+  }, [season, series.Id, attempt, watchedAt]);
 
   return (
     <section className="episodes">
@@ -83,11 +104,24 @@ function EpisodeList({ series, seasonId: initialSeason }) {
         ))}
       </div>
       <div className="episode-list">
-        {episodes === null && Array.from({ length: 4 }).map((_, i) => <div key={i} className="episode skeleton" />)}
+        {failed && <Problem onRetry={() => { setFailed(false); setAttempt((n) => n + 1); }} />}
+        {episodes === null && !failed && Array.from({ length: 4 }).map((_, i) => <div key={i} className="episode skeleton" />)}
         {episodes?.map((ep) => {
           const p = progressOf(ep);
           return (
-            <div key={ep.Id} className="episode" onClick={() => playItem(ep)}>
+            <div
+              key={ep.Id}
+              className="episode"
+              role="button"
+              tabIndex={0}
+              aria-label={`Play ${episodeLabel(ep)}, ${ep.Name}`}
+              onClick={() => playItem(ep)}
+              onKeyDown={(e) => {
+                if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+                e.preventDefault();
+                playItem(ep);
+              }}
+            >
               <div className="episode-thumb">
                 <Img src={imageFor(ep, 'Primary', { width: 480 })} fallback={<span>{episodeLabel(ep)}</span>} />
                 <div className="episode-play">
@@ -138,26 +172,39 @@ export function Details({ id, query }) {
   const [children, setChildren] = useState(null);
   const [nextUp, setNextUpItem] = useState(null);
   const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const [note, setNote] = useState('');
+  const [watchedAt, setWatchedAt] = useState(0); // bumps when the show is marked (un)watched
 
   useEffect(() => {
+    let alive = true;
     setItem(null);
     setError('');
     setNextUpItem(null);
     setChildren(null);
     getItem(id)
       .then((it) => {
+        if (!alive) return;
         setItem(it);
-        if (['Movie', 'Series'].includes(it.Type)) getSimilar(id).then((r) => setSimilar(r.Items || []));
+        if (['Movie', 'Series'].includes(it.Type)) getSimilar(id).then((r) => alive && setSimilar(r.Items || [])).catch(() => {});
         if (it.Type === 'Series')
-          request('/Shows/NextUp', { query: { userId: getAuth().userId, seriesId: id, limit: 1, enableRewatching: true } }).then((r) =>
-            setNextUpItem(r.Items?.[0] || null),
-          );
-        if (it.IsFolder && it.Type !== 'Series') getItems({ parentId: id, sortBy: 'SortName' }).then((r) => setChildren(r.Items || []));
+          request('/Shows/NextUp', { query: { userId: getAuth().userId, seriesId: id, limit: 1, enableRewatching: true } })
+            .then((r) => alive && setNextUpItem(r.Items?.[0] || null))
+            .catch(() => {});
+        if (it.IsFolder && it.Type !== 'Series') getItems({ parentId: id, sortBy: 'SortName' }).then((r) => alive && setChildren(r.Items || [])).catch(() => {});
       })
-      .catch((e) => setError(e.message));
-  }, [id]);
+      .catch((e) => alive && setError(e.message));
+    return () => {
+      alive = false;
+    };
+  }, [id, attempt]);
 
-  if (error) return <div className="page empty">{error}</div>;
+  if (error)
+    return (
+      <div className="page" style={{ paddingTop: 'var(--topbar)' }}>
+        <Problem onRetry={() => setAttempt((n) => n + 1)}>Could not load this title. ({error})</Problem>
+      </div>
+    );
   if (!item) return <div className="page details loading"><div className="details-bg" /></div>;
 
   const backdrop = imageFor(item, 'Backdrop', { width: 1920 });
@@ -176,7 +223,15 @@ export function Details({ id, query }) {
 
   const toggle = async (kind) => {
     const next = kind === 'played' ? !ud.Played : !ud.IsFavorite;
-    const res = await (kind === 'played' ? setPlayed(item.Id, next) : setFavorite(item.Id, next)).catch(() => null);
+    setNote('');
+    let res;
+    try {
+      res = await (kind === 'played' ? setPlayed(item.Id, next) : setFavorite(item.Id, next));
+    } catch {
+      setNote('That change was not saved. Check your connection and try again.');
+      return;
+    }
+    if (kind === 'played') setWatchedAt((n) => n + 1);
     setItem((it) => ({ ...it, UserData: { ...it.UserData, ...(res || {}), [kind === 'played' ? 'Played' : 'IsFavorite']: next } }));
   };
 
@@ -251,6 +306,7 @@ export function Details({ id, query }) {
               <IconHeart />
             </button>
           </div>
+          {note && <div className="error" role="alert" style={{ marginTop: 12 }}>{note}</div>}
           {item.Overview && <p className="overview">{item.Overview}</p>}
           <div className="facts">
             {item.Genres?.length > 0 && (
@@ -273,7 +329,7 @@ export function Details({ id, query }) {
       </div>
 
       <div className="rows details-rows">
-        {item.Type === 'Series' && <EpisodeList series={item} seasonId={query.season} />}
+        {item.Type === 'Series' && <EpisodeList series={item} seasonId={query.season} watchedAt={watchedAt} />}
         {children && children.length > 0 && (
           <section className="row">
             <div className="row-head">

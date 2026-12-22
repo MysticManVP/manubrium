@@ -9,10 +9,13 @@ import { Details } from './screens/Details.jsx';
 import { Search } from './screens/Search.jsx';
 import { Settings } from './screens/Settings.jsx';
 import { Player } from './screens/Player.jsx';
+import { ErrorBoundary } from './components/Problem.jsx';
 
 export default function App() {
   const [auth, setAuthState] = useState(getAuth());
   const [views, setViews] = useState([]);
+  const [offline, setOffline] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const route = useRoute();
 
   const [adding, setAdding] = useState(false);
@@ -39,18 +42,27 @@ export default function App() {
   }, []);
   useEffect(() => {
     if (!auth) return;
+    let alive = true;
+    setOffline(false);
     getViews()
-      .then((r) => setViews(r.Items || []))
-      .catch(() => {});
+      .then((r) => alive && setViews(r.Items || []))
+      .catch(() => alive && setOffline(true));
     // keep the avatar in sync with the server profile picture
     request('/Users/Me')
-      .then((u) => u && (u.PrimaryImageTag || null) !== (auth.userImageTag || null) && updateActive({ userImageTag: u.PrimaryImageTag || null }))
+      .then((u) => alive && u && (u.PrimaryImageTag || null) !== (auth.userImageTag || null) && updateActive({ userImageTag: u.PrimaryImageTag || null }))
       .catch(() => {});
-  }, [auth?.key]);
+    return () => {
+      alive = false;
+    };
+  }, [auth?.key, attempt]);
 
   if (!auth) return <Auth />;
   if (adding) return <Auth onCancel={() => setAdding(false)} />;
-  if (route.name === 'play') return <Player key={route.id} id={route.id} query={route.query} />;
+  if (route.name === 'play') return (
+      <ErrorBoundary key={route.id}>
+        <Player id={route.id} query={route.query} />
+      </ErrorBoundary>
+    );
 
   let page;
   switch (route.name) {
@@ -67,14 +79,14 @@ export default function App() {
       page = <Settings />;
       break;
     default:
-      page = <Home views={views} />;
+      page = <Home key={attempt} views={views} offline={offline} onRetry={() => setAttempt((n) => n + 1)} />;
   }
 
   return (
     <div className="shell" key={auth.key}>
       <TopBar route={route} views={views} />
       <main className="page-scroll" key={route.key}>
-        {page}
+        <ErrorBoundary>{page}</ErrorBoundary>
       </main>
     </div>
   );

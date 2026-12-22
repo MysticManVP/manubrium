@@ -5,13 +5,16 @@
 //     shortcuts and the "Apps & features" entry), or the portable .exe itself
 //   • all app data: %APPDATA%\Manubrium (settings, sign-in, cookies, caches, local storage)
 //   • any leftover install folder
-// The renderer signs the device out of the Jellyfin server before calling this.
+// The renderer signs the device out of its Jellyfin servers once run() has succeeded, in the
+// EXIT_MS before the app closes.
 
-const { app, session } = require('electron');
+const { app } = require('electron');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+
+const EXIT_MS = 4000; // the cleanup scripts wait up to 30 s for the app to exit
 
 // ---------- macOS ----------
 // Removes Manubrium.app and everything it stored under ~/Library, after the app exits.
@@ -43,12 +46,6 @@ function macInfo() {
 async function runMac() {
   const i = macInfo();
   if (!i.supported) throw new Error('Uninstall is only available in the packaged app.');
-  try {
-    await session.defaultSession.clearStorageData();
-    await session.defaultSession.clearCache();
-  } catch {
-    /* removed below anyway */
-  }
   // POSIX single-quoted literal; an apostrophe becomes '"'"' (close, quoted ', reopen)
   const sq = (s) => "'" + String(s).split("'").join(`'"'"'`) + "'";
   const script = path.join(os.tmpdir(), `manubrium-uninstall-${Date.now()}.sh`);
@@ -66,7 +63,7 @@ async function runMac() {
   // On macOS a detached child survives the app quitting.
   const child = spawn('/bin/sh', [script], { detached: true, stdio: 'ignore' });
   child.unref();
-  setTimeout(() => app.exit(0), 300);
+  setTimeout(() => app.exit(0), EXIT_MS);
   return true;
 }
 
@@ -92,13 +89,6 @@ async function run() {
   if (process.platform === 'darwin') return runMac();
   const i = info();
   if (!i.supported) throw new Error('Uninstall is only available in the installed or portable app.');
-
-  try {
-    await session.defaultSession.clearStorageData();
-    await session.defaultSession.clearCache();
-  } catch {
-    /* data folder is deleted below anyway */
-  }
 
   const script = path.join(os.tmpdir(), `manubrium-uninstall-${Date.now()}.ps1`);
   const lines = [
@@ -126,7 +116,8 @@ async function run() {
     `for ($n = 0; $n -lt 20 -and (Test-Path ${q(i.userData)}); $n++) { Remove-Item -LiteralPath ${q(i.userData)} -Recurse -Force; Start-Sleep -Milliseconds 500 }`,
     `Remove-Item -LiteralPath $PSCommandPath -Force`,
   );
-  fs.writeFileSync(script, lines.join('\r\n'), 'utf8');
+  // Windows PowerShell reads a script without a BOM as ANSI, which garbles paths like C:\Users\José
+  fs.writeFileSync(script, '\ufeff' + lines.join('\r\n'), 'utf8');
 
   // Children of the app are torn down with it (the portable launcher and Windows job
   // objects kill the whole tree), so the cleanup process is created through WMI,
@@ -146,7 +137,7 @@ async function run() {
     fs.rmSync(script, { force: true });
     throw new Error(`Could not start the uninstaller (code ${code}).`);
   }
-  setTimeout(() => app.exit(0), 200);
+  setTimeout(() => app.exit(0), EXIT_MS);
   return true;
 }
 

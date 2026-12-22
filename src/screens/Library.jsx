@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { getItem, getItems } from '../api/client.js';
 import { Card } from '../components/Card.jsx';
+import { Problem } from '../components/Problem.jsx';
 
 const PAGE = 60;
 const SORTS = [
@@ -37,6 +38,8 @@ export function Library({ id }) {
   const loading = useRef(false);
   const sentinel = useRef(null);
   const gen = useRef(0);
+  const shuffled = useRef(null); // Shuffle: the whole id order, fetched once so pages never repeat or skip
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     setLib(null);
@@ -57,20 +60,40 @@ export function Library({ id }) {
     [id, sort, filter, lib?.CollectionType],
   );
 
-  const loadMore = useCallback(async () => {
-    if (loading.current || !lib) return;
+  const loadMore = useCallback(async (retry) => {
+    if (loading.current || !lib || (failed && retry !== true)) return;
     if (total !== null && items.length >= total) return;
     loading.current = true;
     const g = gen.current;
     try {
-      const res = await getItems(query(items.length));
+      let page, count;
+      if (sort.id === 'Random') {
+        if (!shuffled.current) {
+          const all = await getItems({ ...query(0), limit: undefined, fields: undefined, enableImages: false, enableUserData: false });
+          if (g !== gen.current) return;
+          shuffled.current = (all.Items || []).map((i) => i.Id);
+        }
+        const ids = shuffled.current.slice(items.length, items.length + PAGE);
+        const res = ids.length ? await getItems({ ids, enableImageTypes: 'Primary,Thumb,Backdrop' }) : {};
+        const byId = new Map((res.Items || []).map((i) => [i.Id, i]));
+        page = ids.map((i) => byId.get(i)).filter(Boolean);
+        if (g === gen.current) shuffled.current = shuffled.current.filter((i) => !ids.includes(i) || byId.has(i));
+        count = shuffled.current.length;
+      } else {
+        const res = await getItems(query(items.length));
+        page = res.Items || [];
+        count = res.TotalRecordCount ?? 0;
+      }
       if (g !== gen.current) return;
-      setItems((prev) => [...prev, ...(res.Items || [])]);
-      setTotal(res.TotalRecordCount ?? 0);
+      setFailed(false);
+      setItems((prev) => [...prev, ...page]);
+      setTotal(count);
+    } catch {
+      if (g === gen.current) setFailed(true);
     } finally {
-      loading.current = false;
+      if (g === gen.current) loading.current = false;
     }
-  }, [lib, items.length, total, query]);
+  }, [lib, items.length, total, query, sort.id, failed]);
 
   // reset when library/sort/filter changes
   useEffect(() => {
@@ -78,6 +101,8 @@ export function Library({ id }) {
     loading.current = false;
     setItems([]);
     setTotal(null);
+    setFailed(false);
+    shuffled.current = null;
   }, [id, sort, filter, lib?.CollectionType]);
 
   useEffect(() => {
@@ -87,7 +112,10 @@ export function Library({ id }) {
   useEffect(() => {
     const el = sentinel.current;
     if (!el) return;
-    const io = new IntersectionObserver((e) => e[0].isIntersecting && loadMore(), { rootMargin: '1200px' });
+    const io = new IntersectionObserver((e) => e[0].isIntersecting && loadMore(), {
+      root: el.closest('.page-scroll'), // the margin only works against the element that scrolls
+      rootMargin: '1200px',
+    });
     io.observe(el);
     return () => io.disconnect();
   }, [loadMore]);
@@ -99,7 +127,7 @@ export function Library({ id }) {
       <div className="library-head">
         <div>
           <h1>{lib?.Name || ' '}</h1>
-          <span className="dim">{total != null ? `${total.toLocaleString()} items` : 'Loading…'}</span>
+          <span className="dim">{total != null ? `${total.toLocaleString()} items` : failed ? '' : 'Loading…'}</span>
         </div>
         <div className="toolbar">
           <div className="segmented">
@@ -122,13 +150,14 @@ export function Library({ id }) {
         {items.map((it) => (
           <Card key={it.Id} item={it} variant={square ? 'square' : 'poster'} />
         ))}
-        {total === null &&
+        {total === null && !failed &&
           Array.from({ length: 18 }).map((_, i) => (
             <div key={i} className="card card-poster skeleton">
               <div className="card-media" />
             </div>
           ))}
       </div>
+      {failed && <Problem onRetry={() => loadMore(true)} />}
       {total === 0 && <div className="empty">Nothing here yet.</div>}
       <div ref={sentinel} style={{ height: 1 }} />
     </div>

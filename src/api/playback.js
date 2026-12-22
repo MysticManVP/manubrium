@@ -5,6 +5,10 @@ import { getSettings } from '../lib/settings.js';
 
 export const TICKS = 10_000_000;
 
+/**
+ * forceTranscode: false | 'audio' (re-route the audio, video may still be copied untouched)
+ *                 | true (re-encode: the decoder rejected the original streams)
+ */
 export async function getPlaybackInfo(itemId, opts = {}) {
   const { startTicks = 0, audioIndex, subIndex, mediaSourceId, forceTranscode = false, maxBitrate } = opts;
   const s = getSettings();
@@ -23,8 +27,8 @@ export async function getPlaybackInfo(itemId, opts = {}) {
       EnableDirectPlay: !forceTranscode,
       EnableDirectStream: !forceTranscode,
       EnableTranscoding: true,
-      AllowVideoStreamCopy: !forceTranscode,
-      AllowAudioStreamCopy: !forceTranscode,
+      AllowVideoStreamCopy: forceTranscode !== true,
+      AllowAudioStreamCopy: forceTranscode !== true,
       AutoOpenLiveStream: true,
     },
   });
@@ -137,9 +141,6 @@ export function trickplayFor(item, mediaSourceId) {
     ...info,
     sheets,
     load,
-    preload: () => {
-      for (let i = 0; i < sheets; i++) load(i).catch(() => {});
-    },
     dispose: () => cache.forEach((p) => p.then((u) => URL.revokeObjectURL(u)).catch(() => {})),
   };
 }

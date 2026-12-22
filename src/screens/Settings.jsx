@@ -91,11 +91,11 @@ function UninstallPanel() {
     setBusy(true);
     setError('');
     try {
-      // Sign this device out of the Jellyfin server so no session is left behind.
-      await signOutAll();
-      localStorage.clear();
-      sessionStorage.clear();
+      // Throws if the uninstaller can't start, in which case you stay signed in.
       await window.manubrium.uninstall();
+      // The app closes in a few seconds and its data is deleted after that. Meanwhile, sign this
+      // device out of the Jellyfin servers so no session is left behind.
+      await signOutAll();
     } catch (e) {
       setError(e.message || String(e));
       setBusy(false);

@@ -1,28 +1,32 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { search } from '../api/client.js';
 import { Card } from '../components/Card.jsx';
+import { Problem } from '../components/Problem.jsx';
 import { IconSearch } from '../components/Icons.jsx';
 
 export function Search() {
   const [term, setTerm] = useState(sessionStorage.getItem('manubrium.search') || '');
-  const [results, setResults] = useState(null);
-  const ctrl = useRef(null);
+  const [found, setFound] = useState(null); // { term, items } or { term, failed }
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     sessionStorage.setItem('manubrium.search', term);
     if (term.trim().length < 2) {
-      setResults(null);
+      setFound(null);
       return;
     }
+    const ctrl = new AbortController();
     const t = setTimeout(() => {
-      ctrl.current?.abort();
-      ctrl.current = new AbortController();
-      search(term.trim(), ctrl.current.signal)
-        .then((r) => setResults(r.Items || []))
-        .catch(() => {});
+      search(term.trim(), ctrl.signal)
+        .then((r) => !ctrl.signal.aborted && setFound({ term, items: r.Items || [] }))
+        .catch(() => !ctrl.signal.aborted && setFound({ term, failed: true }));
     }, 220);
-    return () => clearTimeout(t);
-  }, [term]);
+    return () => {
+      clearTimeout(t);
+      ctrl.abort();
+    };
+  }, [term, attempt]);
+  const results = found?.items;
 
   const groups = results
     ? [
@@ -39,7 +43,8 @@ export function Search() {
         <IconSearch />
         <input autoFocus placeholder="Search movies, shows, episodes…" value={term} onChange={(e) => setTerm(e.target.value)} />
       </div>
-      {results && !groups.length && <div className="empty">No results for “{term}”.</div>}
+      {found?.failed && <Problem onRetry={() => setAttempt((n) => n + 1)} />}
+      {results && !groups.length && <div className="empty">No results for “{found.term}”.</div>}
       {groups.map(([title, list, variant]) => (
         <section key={title} className="row">
           <div className="row-head">

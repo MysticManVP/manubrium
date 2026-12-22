@@ -42,7 +42,7 @@ function createWindow() {
   else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
 
   win.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
 
@@ -91,7 +91,16 @@ ipcMain.handle('uninstall', () => {
   return uninstall.run();
 });
 
+// Two copies would share, and could overwrite, the same saved accounts and settings.
+if (!app.requestSingleInstanceLock()) app.quit();
+app.on('second-instance', () => {
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.focus();
+});
+
 app.whenReady().then(() => {
+  if (!app.hasSingleInstanceLock()) return;
   protocol.handle('manubrium-stream', (req) => streamCache.handle(req));
   createWindow();
 });
