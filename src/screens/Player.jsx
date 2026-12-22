@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Hls from 'hls.js';
-import { getItem, getMediaSegments, getNextEpisode, imageFor, authHeader } from '../api/client.js';
+import { getItem, getMediaSegments, getNextEpisode, imageFor, getAuth, authHeader } from '../api/client.js';
 import {
   TICKS,
   getPlaybackInfo,
   resolveSource,
   reasonLabel,
-  subtitleUrl,
   trickplayFor,
   reportStart,
   reportProgress,
@@ -14,14 +13,20 @@ import {
   stopEncoding,
 } from '../api/playback.js';
 import { touch } from '../lib/cache.js';
+import { nextOffline, offlineCopy, offlineSource, saveOfflineProgress, syncOfflineProgress } from '../lib/downloads.js';
+import { setActivePlayer } from '../lib/activePlayer.js';
+import { queued } from '../lib/queue.js';
+import { inGroup, playInGroup, togetherNext, togetherPause, togetherSeek, togetherUnpause, useTogether } from '../lib/together.js';
 import { getSettings, useSettings } from '../lib/settings.js';
 import { pickTracks } from '../lib/lang.js';
+import { attachSubtitles, isImage } from '../lib/subtitles.js';
+import { forShow, rememberTrack } from '../lib/showTracks.js';
 import { navigate, back } from '../lib/router.js';
 import { clock, endsAt, episodeLabel } from '../lib/format.js';
 import { Img } from '../components/Img.jsx';
 import {
-  IconAudio, IconBack, IconExitFullscreen, IconForward, IconFullscreen, IconGauge, IconInfo,
-  IconMute, IconPause, IconPlay, IconReplay, IconSkipNext, IconSubtitles, IconVolume, IconCheck, IconBolt,
+  IconAudio, IconBack, IconChapters, IconExitFullscreen, IconForward, IconFullscreen, IconGauge, IconInfo,
+  IconMute, IconPause, IconPlay, IconReplay, IconSkipNext, IconSubtitles, IconVolume, IconCheck, IconBolt, IconUsers,
 } from '../components/Icons.jsx';
 
 /** Enables one audio track inside the player itself (keeps direct play). Returns false if it can't. */
@@ -43,11 +48,14 @@ const QUALITIES = [
   [1_500_000, '1.5 Mbps', 'Transcode'],
 ];
 
+const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+const SPEED_KEY = 'manubrium.speed'; // sessionStorage: carries over to the next episode, not to the next launch
+
 function streamLabel(s) {
   return s.DisplayTitle || [s.Language, s.Codec?.toUpperCase()].filter(Boolean).join(' · ') || `Track ${s.Index}`;
 }
 
-function Menu({ title, items, onPick, onClose }) {
+function Menu({ title, items, onPick, onClose, children }) {
   return (
     <div className="pmenu glass" onMouseLeave={onClose}>
       <div className="pmenu-title">{title}</div>
@@ -62,6 +70,7 @@ function Menu({ title, items, onPick, onClose }) {
           </button>
         ))}
       </div>
+      {children}
     </div>
   );
 }
@@ -76,6 +85,7 @@ export function Player({ id, query }) {
   const hideTimer = useRef(null);
   const seekRef = useRef(null);
   const elRef = useRef(null); // the <video>, still reachable while unmounting (React clears videoRef first)
+  const itemRef = useRef(null);
   const netRetries = useRef(0);
   const loadRef = useRef(null); // AbortController of the current load()
   const pendingRef = useRef(null); // where playback is about to start, until the video gets there
@@ -87,6 +97,7 @@ export function Player({ id, query }) {
   const [audioIndex, setAudioIndex] = useState(null);
   const [subIndex, setSubIndex] = useState(-1);
   const [quality, setQuality] = useState(0);
+  const [speed, setSpeedState] = useState(() => Number(sessionStorage.getItem(SPEED_KEY)) || 1);
 
   const [paused, setPaused] = useState(true);
   const [waiting, setWaiting] = useState(true);
@@ -134,16 +145,20 @@ export function Player({ id, query }) {
   const teardown = useCallback((final) => {
     const d = descRef.current;
     const body = report();
-    if (final && body) reportStopped(body);
+    if (final && body) {
+      if (d.offline) saveOfflineProgress(d.offline, position(), (itemRef.current?.RunTimeTicks || 0) / TICKS);
+      reportStopped(body);
+      if (d.offline) setTimeout(syncOfflineProgress, 1500); // once the saved position has been noted
+    }
     if (d?.method === 'Transcode') stopEncoding(d.playSessionId);
     if (final) window.manubrium?.clearCache?.();
     hlsRef.current?.destroy();
     hlsRef.current = null;
-  }, [report]);
+  }, [report, position]);
 
   // ---------- load / reload ----------
   const load = useCallback(
-    async ({ startSec = 0, audio, sub, forceTranscode = false, maxBitrate = 0, keepItem, noCache = false, play } = {}) => {
+    async ({ startSec = 0, audio, sub, forceTranscode = false, maxBitrate = 0, keepItem, noCache = false, play, burnImages = false } = {}) => {
       const v = elRef.current;
       // A newer load (or leaving the player) cancels this one.
       loadRef.current?.abort();
@@ -156,10 +171,16 @@ export function Player({ id, query }) {
       setWaiting(true);
       setError('');
       try {
-        const it = keepItem || (await getItem(id));
+        // a downloaded copy plays from disk, with or without a connection, unless conversion is asked for
+        const local = !forceTranscode && !maxBitrate && !query.ms ? offlineCopy(id) : null;
+        const it = keepItem || (await getItem(id).catch((e) => {
+          if (local) return local.item;
+          throw e;
+        }));
         if (signal.aborted) return;
         if (!keepItem) {
           setItem(it);
+          itemRef.current = it;
           touch(it.Id, it.SeriesId);
         }
         const ask = (o) =>
@@ -170,16 +191,17 @@ export function Player({ id, query }) {
             mediaSourceId: descRef.current?.mediaSourceId || query.ms,
             forceTranscode: o.force || maxBitrate > 0,
             maxBitrate: maxBitrate || undefined,
+            burnImages,
           });
-        let info = await ask({ audio, sub, force: forceTranscode });
+        let info = local ? null : await ask({ audio, sub, force: forceTranscode });
         if (signal.aborted) return;
-        if (info.ErrorCode) throw new Error(`Playback error: ${info.ErrorCode}`);
-        let d = resolveSource(id, info, descRef.current?.mediaSourceId || query.ms);
+        if (info?.ErrorCode) throw new Error(`Playback error: ${info.ErrorCode}`);
+        let d = local ? offlineSource(local) : resolveSource(id, info, descRef.current?.mediaSourceId || query.ms);
         let pendingAudio = null;
 
         // First start: apply the language preferences from Settings.
         if (audio === undefined && sub === undefined) {
-          const pick = pickTracks(d.source, getSettings());
+          const pick = forShow(it, d.source, pickTracks(d.source, getSettings()));
           const audioChange = pick.audio != null && pick.audio !== (d.source.DefaultAudioStreamIndex ?? pick.audio);
           const subStream = (d.source.MediaStreams || []).find((s) => s.Index === pick.sub);
           const needsBurn = subStream?.DeliveryMethod === 'Encode';
@@ -255,8 +277,15 @@ export function Player({ id, query }) {
           hls.loadSource(d.url);
           hls.attachMedia(v);
         } else {
-          d.proxied = !!window.manubrium?.isElectron && bufferMB > 0 && !noCache;
-          v.src = d.proxied ? `manubrium-stream://cache/?u=${encodeURIComponent(d.url)}&mb=${bufferMB}` : d.url;
+          d.proxied = !d.offline && !!window.manubrium?.isElectron && bufferMB > 0 && !noCache;
+          if (d.proxied) {
+            // the desktop app signs these requests itself, so the token stays out of the address
+            await window.manubrium.allowStream(getAuth().server, authHeader());
+            if (signal.aborted) return;
+          }
+          const bare = d.offline ? null : new URL(d.url);
+          bare?.searchParams.delete('ApiKey');
+          v.src = d.proxied ? `manubrium-stream://cache/?u=${encodeURIComponent(bare.href)}&mb=${bufferMB}` : d.url;
           const once = { once: true, signal };
           v.addEventListener(
             'loadedmetadata',
@@ -304,8 +333,10 @@ export function Player({ id, query }) {
     setNextEp(null);
     setSegments([]);
     const start = query.t ? Number(query.t) / TICKS : 0;
-    load({ startSec: start });
-    getMediaSegments(id).then(setSegments);
+    // a or s: tracks asked for by a remote control. In a group, playback starts when the server says so.
+    const track = (x) => (x === undefined ? undefined : Number(x));
+    load({ startSec: start, audio: track(query.a), sub: track(query.s), play: inGroup() ? false : undefined });
+    getMediaSegments(id).then((s) => setSegments(s.length ? s : offlineCopy(id)?.item.segments || []));
     return () => {
       loadRef.current?.abort();
       teardown(true);
@@ -317,17 +348,21 @@ export function Player({ id, query }) {
   }, [id]);
 
   useEffect(() => {
-    if (item) getNextEpisode(item).then(setNextEp).catch(() => {});
+    if (!item) return;
+    const lined = queued(item.Id, 1);
+    (lined ? getItem(lined) : getNextEpisode(item)).then(setNextEp).catch(() => setNextEp(nextOffline(item)));
   }, [item]);
 
   // periodic progress reporting
   useEffect(() => {
     const t = setInterval(() => {
       const b = report();
-      if (b && !b.IsPaused) reportProgress(b);
+      if (!b || b.IsPaused) return;
+      reportProgress(b);
+      if (descRef.current.offline) saveOfflineProgress(descRef.current.offline, position(), (itemRef.current?.RunTimeTicks || 0) / TICKS);
     }, 10000);
     return () => clearInterval(t);
-  }, [report]);
+  }, [report, position]);
 
   // keep the display awake + media session
   useEffect(() => {
@@ -344,62 +379,78 @@ export function Player({ id, query }) {
     });
   }, [item]);
 
-  // ---------- subtitles (text tracks rendered by our own overlay) ----------
+  // ---------- Discord status ----------
+  const tellDiscord = settings.discord && !!item && !waiting;
   useEffect(() => {
-    const v = videoRef.current;
-    if (!v || !desc) return;
-    [...v.querySelectorAll('track')].forEach((t) => t.remove());
-    subRef.current?.replaceChildren();
-    const stream = desc.source.MediaStreams?.find((s) => s.Index === subIndex && s.Type === 'Subtitle');
+    if (!tellDiscord) return;
+    const episode = item.Type === 'Episode';
+    window.manubrium?.setDiscord?.({
+      title: episode ? item.SeriesName : item.Name,
+      subtitle: episode ? `${episodeLabel(item)} · ${item.Name}` : item.ProductionYear ? String(item.ProductionYear) : '',
+      paused,
+      position: position(),
+      duration: (item.RunTimeTicks || 0) / TICKS,
+      speed,
+    });
+  }, [tellDiscord, item, paused, speed, position]);
+  useEffect(() => () => window.manubrium?.setDiscord?.(null), []);
+
+  // ---------- subtitles ----------
+  const [subDelay, setSubDelay] = useState(0); // seconds; positive shows them later
+  const subsRef = useRef(null);
+  useEffect(() => {
+    const stream = desc?.source.MediaStreams?.find((s) => s.Index === subIndex && s.Type === 'Subtitle');
     if (!stream || desc.burnSub || stream.DeliveryMethod === 'Encode') return;
-    let alive = true;
-    let blobUrl;
-    const url = stream.DeliveryMethod === 'External' || stream.DeliveryMethod === 'Embed' || stream.IsTextSubtitleStream
-      ? subtitleUrl(id, desc.mediaSourceId, stream.Index)
-      : null;
-    if (!url) return;
-    fetch(url, { headers: { Authorization: authHeader() } })
-      .then((r) => {
-        if (!r.ok) throw new Error(r.status);
-        return r.text();
-      })
-      .then((text) => {
-        if (!alive) return;
-        blobUrl = URL.createObjectURL(new Blob([text], { type: 'text/vtt' }));
-        const track = document.createElement('track');
-        track.kind = 'subtitles';
-        track.src = blobUrl;
-        track.default = true;
-        v.appendChild(track);
-        track.track.mode = 'hidden';
-        track.track.oncuechange = () => {
-          const el = subRef.current;
-          if (!el) return;
-          const cues = [...(track.track.activeCues || [])];
-          el.replaceChildren(
-            ...cues.map((c) => {
-              const line = document.createElement('div');
-              line.className = 'cue';
-              line.append(c.getCueAsHTML());
-              return line;
-            }),
-          );
-        };
-      })
-      .catch(() => flash('Could not load subtitles'));
+    const subs = attachSubtitles({
+      video: videoRef.current,
+      box: subRef.current,
+      stream,
+      source: desc.source,
+      itemId: id,
+      styled: settings.styledSubs,
+      onFail: (kind) => {
+        const d = descRef.current;
+        if (kind !== 'image' || !d) return flash('Could not load subtitles');
+        flash('Drawing these subtitles on the server instead');
+        load({ startSec: position(), audio: d.audioIndex, sub: stream.Index, forceTranscode: d.forced, maxBitrate: quality, keepItem: item, burnImages: true });
+      },
+    });
+    subsRef.current = subs;
     return () => {
-      alive = false;
-      if (blobUrl) URL.revokeObjectURL(blobUrl);
+      subsRef.current = null;
+      subs.dispose();
     };
-  }, [desc, subIndex, id, flash]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [desc, subIndex, id, settings.styledSubs]);
+  useEffect(() => {
+    subsRef.current?.setDelay(subDelay);
+    subsRef.current?.setScale(settings.subtitleSize / 100);
+  }, [subDelay, settings.subtitleSize, desc, subIndex, settings.styledSubs]);
+  const nudgeSubs = useCallback(
+    (by) => {
+      const next = Math.round((subDelay + by) * 10) / 10;
+      setSubDelay(next);
+      flash(`Subtitles ${next === 0 ? 'in sync' : `${Math.abs(next).toFixed(1)} s ${next > 0 ? 'later' : 'earlier'}`}`);
+    },
+    [subDelay, flash],
+  );
 
   // ---------- video events ----------
   useEffect(() => {
     const v = videoRef.current;
     const on = (ev, fn) => v.addEventListener(ev, fn);
     const off = (ev, fn) => v.removeEventListener(ev, fn);
+    let volumeTimer;
+    // keeps a remote control's view of this player current
+    const tell = () => {
+      const b = report();
+      if (b) reportProgress(b);
+    };
     const h = {
-      play: () => setPaused(false),
+      play: () => {
+        setPaused(false);
+        tell();
+      },
       pause: () => {
         setPaused(true);
         const b = report();
@@ -412,7 +463,10 @@ export function Player({ id, query }) {
       },
       waiting: () => setWaiting(true),
       seeking: () => setWaiting(true),
-      seeked: () => setWaiting(false),
+      seeked: () => {
+        setWaiting(false);
+        if (pendingRef.current === null) tell();
+      },
       canplay: () => {
         // paused reloads never fire "playing"; HLS can be ready before it has jumped to the start point
         if (Math.abs(v.currentTime - (pendingRef.current ?? 0)) < 5) pendingRef.current = null;
@@ -431,6 +485,8 @@ export function Player({ id, query }) {
       },
       durationchange: () => setDuration(isFinite(v.duration) ? v.duration : 0),
       volumechange: () => {
+        clearTimeout(volumeTimer);
+        volumeTimer = setTimeout(tell, 400);
         setVolume(v.volume);
         setMuted(v.muted);
         localStorage.setItem('manubrium.volume', String(v.volume));
@@ -464,7 +520,10 @@ export function Player({ id, query }) {
     };
     Object.entries(h).forEach(([k, fn]) => on(k, fn));
     v.volume = volume;
-    return () => Object.entries(h).forEach(([k, fn]) => off(k, fn));
+    return () => {
+      clearTimeout(volumeTimer);
+      Object.entries(h).forEach(([k, fn]) => off(k, fn));
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [report, load, position, item, flash, quality]);
 
@@ -500,12 +559,26 @@ export function Player({ id, query }) {
   }, [poke]);
 
   // ---------- actions ----------
+  const setSpeed = useCallback(
+    (x) => {
+      if (inGroup()) return; // everyone plays at the same speed
+      setSpeedState(x);
+      sessionStorage.setItem(SPEED_KEY, x);
+      flash(`Speed ${x}×`);
+    },
+    [flash],
+  );
+  useEffect(() => {
+    const v = videoRef.current;
+    v.defaultPlaybackRate = v.playbackRate = inGroup() ? 1 : speed; // the default survives a change of track or quality
+  }, [speed]);
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
+    if (inGroup()) return v.paused ? togetherUnpause() : togetherPause();
     if (v.paused) v.play().catch(() => {});
     else v.pause();
   }, []);
-  const seekTo = useCallback(
+  const seekHere = useCallback(
     (t) => {
       const v = videoRef.current;
       const to = Math.max(0, Math.min(t, (total || v.duration || Infinity) - 0.5));
@@ -516,6 +589,7 @@ export function Player({ id, query }) {
     },
     [total],
   );
+  const seekTo = useCallback((t) => (inGroup() ? togetherSeek(Math.min(t, total || t)) : seekHere(t)), [seekHere, total]);
   const seekBy = useCallback((d) => seekTo(position() + d), [seekTo, position]);
 
   const toggleFullscreen = useCallback(() => {
@@ -535,8 +609,10 @@ export function Player({ id, query }) {
   }, []);
 
   const playNext = useCallback(() => {
-    if (nextEp) navigate(`/play/${nextEp.Id}`, { replace: true });
-  }, [nextEp]);
+    if (!nextEp) return;
+    if (inGroup()) return queued(id, 1) ? togetherNext() : playInGroup([nextEp.Id]);
+    navigate(`/play/${nextEp.Id}`, { replace: true });
+  }, [nextEp, id]);
 
   const pickAudio = useCallback(
     (idx) => {
@@ -544,6 +620,7 @@ export function Player({ id, query }) {
       const v = videoRef.current;
       const d = descRef.current;
       if (!d || idx === d.audioIndex) return;
+      rememberTrack(item, 'audio', d.source.MediaStreams.find((s) => s.Index === idx));
       if (switchAudioInPlace(v, d, idx)) {
         // In-place switch, no reload — keeps direct play.
         d.audioIndex = idx;
@@ -562,6 +639,7 @@ export function Player({ id, query }) {
       const d = descRef.current;
       if (!d) return;
       const stream = d.source.MediaStreams.find((s) => s.Index === idx);
+      rememberTrack(item, 'sub', stream);
       const needsBurn = stream && stream.DeliveryMethod === 'Encode';
       if (needsBurn || d.burnSub) {
         if (needsBurn) flash('Image subtitles need burn-in — transcoding');
@@ -583,6 +661,51 @@ export function Player({ id, query }) {
     },
     [load, position, item],
   );
+
+  // ---------- chapters ----------
+  const chapters = useMemo(() => {
+    const list = (item?.Chapters || []).map((c, i) => ({ at: c.StartPositionTicks / TICKS, name: c.Name || `Chapter ${i + 1}` }));
+    return list.length > 1 ? list : []; // a single chapter is just the whole file
+  }, [item]);
+  const chapterAt = (t) => chapters.findLast((c) => c.at <= t + 0.25);
+  const stepChapter = useCallback(
+    (dir) => {
+      const t = position();
+      // like a music player: "previous" first returns to the start of the current chapter
+      const to = dir > 0 ? chapters.find((c) => c.at > t + 0.5) : chapters.findLast((c) => c.at < t - 3);
+      if (!to) return;
+      seekTo(to.at);
+      flash(to.name);
+    },
+    [chapters, position, seekTo, flash],
+  );
+
+  // ---------- steering from elsewhere (remote control, watch together) ----------
+  const together = useTogether();
+  const steer = useRef({});
+  steer.current = { playNext, exit, pickAudio, pickSub, seekHere };
+  useEffect(() => {
+    const v = videoRef.current;
+    return setActivePlayer({
+      itemId: id,
+      video: v,
+      position,
+      play: () => v.play().catch(() => {}),
+      pause: () => v.pause(),
+      seek: (t) => steer.current.seekHere(t),
+      next: () => steer.current.playNext(),
+      previous: () => {
+        const before = queued(id, -1);
+        if (before && position() < 5 && !inGroup()) navigate(`/play/${before}`, { replace: true });
+        else if (inGroup()) togetherSeek(0);
+        else steer.current.seekHere(0);
+      },
+      exit: () => steer.current.exit(),
+      pickAudio: (i) => steer.current.pickAudio(i),
+      pickSub: (i) => steer.current.pickSub(i),
+      setSpeed: (x) => (v.playbackRate = x),
+    });
+  }, [id, position]);
 
   // ---------- keyboard ----------
   useEffect(() => {
@@ -623,6 +746,26 @@ export function Player({ id, query }) {
         case 'n':
           playNext();
           break;
+        case 'z':
+          nudgeSubs(-0.1);
+          break;
+        case 'x':
+          nudgeSubs(0.1);
+          break;
+        case 'PageUp':
+          e.preventDefault();
+          stepChapter(-1);
+          break;
+        case 'PageDown':
+          e.preventDefault();
+          stepChapter(1);
+          break;
+        case '<':
+          setSpeed(SPEEDS[Math.max(0, SPEEDS.indexOf(speed) - 1)]);
+          break;
+        case '>':
+          setSpeed(SPEEDS[Math.min(SPEEDS.length - 1, SPEEDS.indexOf(speed) + 1)]);
+          break;
         case 'i':
           setMenu((m) => (m === 'info' ? null : 'info'));
           break;
@@ -637,7 +780,7 @@ export function Player({ id, query }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [togglePlay, seekBy, seekTo, toggleFullscreen, exit, playNext, poke, flash, menu, total]);
+  }, [togglePlay, seekBy, seekTo, toggleFullscreen, exit, playNext, poke, flash, menu, total, stepChapter, setSpeed, speed, nudgeSubs]);
 
   // ---------- media segments (skip intro) & up next ----------
   const activeSegment = useMemo(() => {
@@ -650,7 +793,8 @@ export function Player({ id, query }) {
   }, [segments, time]);
   const skipSegment = useCallback(() => activeSegment && seekTo(activeSegment.EndTicks / TICKS), [activeSegment, seekTo]);
   useEffect(() => {
-    if (activeSegment && settings.autoSkipIntro && activeSegment.Type === 'Intro') {
+    // in a group, skipping moves everyone, so it stays a button
+    if (activeSegment && settings.autoSkipIntro && activeSegment.Type === 'Intro' && !inGroup()) {
       skipSegment();
       flash('Skipped intro');
     }
@@ -796,7 +940,7 @@ export function Player({ id, query }) {
       </span>
     ) : (
       <span className="pbadge good">
-        <IconBolt /> {desc.method === 'DirectPlay' ? 'Direct Play' : 'Direct Stream'}
+        <IconBolt /> {desc.offline ? 'Downloaded' : desc.method === 'DirectPlay' ? 'Direct Play' : 'Direct Stream'}
       </span>
     ));
 
@@ -818,8 +962,8 @@ export function Player({ id, query }) {
       />
       <div
         ref={subRef}
-        className={`subs ${showUi ? 'lifted' : ''}`}
-        style={{ fontSize: `calc(clamp(18px, 2.6vw, 44px) * ${settings.subtitleSize / 100})` }}
+        className={`subs ${showUi ? 'lifted' : ''} color-${settings.subtitleColor} box-${settings.subtitleBox}`}
+        style={{ fontSize: `calc(clamp(18px, 2.6vw, 44px) * ${settings.subtitleSize / 100})`, '--raise': `${settings.subtitleRaise}vh` }}
       />
 
       {(waiting || !desc) && !error && (
@@ -852,10 +996,15 @@ export function Player({ id, query }) {
           <div className="ptitle-main">{title}</div>
           {subtitle && <div className="ptitle-sub">{subtitle}</div>}
         </div>
+        {together.group && (
+          <span className="pbadge soft" title={(together.group.Participants || []).join(', ')}>
+            <IconUsers /> {together.waiting ? 'Waiting for everyone' : `Together · ${together.group.Participants?.length || 1}`}
+          </span>
+        )}
         {methodBadge}
       </div>
 
-      {activeSegment && !settings.autoSkipIntro && (
+      {activeSegment && (!settings.autoSkipIntro || together.group) && (
         <button className="skip-btn glass" onClick={skipSegment}>
           Skip {activeSegment.Type.toLowerCase()} <IconSkipNext />
         </button>
@@ -896,6 +1045,7 @@ export function Player({ id, query }) {
                   style={{ left: `${(s.StartTicks / TICKS / total) * 100}%`, width: `${((s.EndTicks - s.StartTicks) / TICKS / total) * 100}%` }}
                 />
               ))}
+            {total > 0 && chapters.map((c) => c.at > 0 && <div key={c.at} className="seek-chapter" style={{ left: `${(c.at / total) * 100}%` }} />)}
           </div>
           <div className="seek-knob" style={{ left: `${pct}%` }} />
           {hover && (
@@ -912,7 +1062,10 @@ export function Player({ id, query }) {
                   }}
                 />
               )}
-              <span>{clock(hover.t)}</span>
+              <span>
+                {clock(hover.t)}
+                {chapters.length > 0 && <em>{chapterAt(hover.t)?.name}</em>}
+              </span>
             </div>
           )}
         </div>
@@ -955,7 +1108,7 @@ export function Player({ id, query }) {
             </div>
           </div>
           <div className="pgroup">
-            {total > 0 && <span className="dim small ends">Ends {endsAt(total * TICKS, shownTime * TICKS)}</span>}
+            {total > 0 && <span className="dim small ends">Ends {endsAt(((total - shownTime) / speed) * TICKS)}</span>}
             <div className="pmenu-anchor">
               <button className={`icon-btn ${menu === 'subs' ? 'active' : ''}`} onClick={() => setMenu(menu === 'subs' ? null : 'subs')} aria-label="Subtitles" disabled={!subs.length}>
                 <IconSubtitles />
@@ -970,11 +1123,20 @@ export function Player({ id, query }) {
                     ...subs.map((s) => ({
                       key: s.Index,
                       label: streamLabel(s),
-                      hint: s.DeliveryMethod === 'Encode' ? 'Burn-in (transcode)' : s.IsExternal ? 'External' : undefined,
+                      hint: s.DeliveryMethod === 'Encode' ? 'Burn-in (transcode)' : isImage(s) ? 'Image' : s.IsExternal ? 'External' : undefined,
                       active: s.Index === subIndex,
                     })),
                   ]}
-                />
+                >
+                  {subIndex !== -1 && !desc?.burnSub && (
+                    <div className="pmenu-foot">
+                      <span>Timing</span>
+                      <button onClick={() => nudgeSubs(-0.1)} aria-label="Show subtitles 0.1 seconds earlier" title="Earlier (Z)">−</button>
+                      <output>{subDelay > 0 ? '+' : ''}{subDelay.toFixed(1)} s</output>
+                      <button onClick={() => nudgeSubs(0.1)} aria-label="Show subtitles 0.1 seconds later" title="Later (X)">+</button>
+                    </div>
+                  )}
+                </Menu>
               )}
             </div>
             <div className="pmenu-anchor">
@@ -990,6 +1152,40 @@ export function Player({ id, query }) {
                 />
               )}
             </div>
+            {chapters.length > 0 && (
+              <div className="pmenu-anchor">
+                <button className={`icon-btn ${menu === 'chapters' ? 'active' : ''}`} onClick={() => setMenu(menu === 'chapters' ? null : 'chapters')} aria-label="Chapters">
+                  <IconChapters />
+                </button>
+                {menu === 'chapters' && (
+                  <Menu
+                    title="Chapters"
+                    onClose={() => setMenu(null)}
+                    onPick={(it) => {
+                      setMenu(null);
+                      seekTo(it.key);
+                    }}
+                    items={chapters.map((c) => ({ key: c.at, label: c.name, hint: clock(c.at), active: c === chapterAt(time) }))}
+                  />
+                )}
+              </div>
+            )}
+            {!together.group && <div className="pmenu-anchor">
+              <button className={`icon-btn speed-btn ${menu === 'speed' || speed !== 1 ? 'active' : ''}`} onClick={() => setMenu(menu === 'speed' ? null : 'speed')} aria-label="Playback speed" title="Playback speed">
+                {speed}×
+              </button>
+              {menu === 'speed' && (
+                <Menu
+                  title="Speed"
+                  onClose={() => setMenu(null)}
+                  onPick={(it) => {
+                    setMenu(null);
+                    setSpeed(it.key);
+                  }}
+                  items={SPEEDS.map((x) => ({ key: x, label: x === 1 ? 'Normal' : `${x}×`, active: x === speed }))}
+                />
+              )}
+            </div>}
             <div className="pmenu-anchor">
               <button className={`icon-btn ${menu === 'quality' ? 'active' : ''}`} onClick={() => setMenu(menu === 'quality' ? null : 'quality')} aria-label="Quality">
                 <IconGauge />

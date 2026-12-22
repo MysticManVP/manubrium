@@ -1,8 +1,63 @@
 import { useEffect, useState } from 'react';
 import { BrandMark } from '../components/BrandMark.jsx';
-import { getPublicInfo, getPublicUsers, login, normalizeServer, buildUrl, beginLogin } from '../api/client.js';
+import { getPublicInfo, getPublicUsers, login, normalizeServer, buildUrl, beginLogin, quickConnectEnabled, quickConnectStart, quickConnectApproved, quickConnectLogin } from '../api/client.js';
 
 const LAST_SERVER = 'manubrium.lastServer';
+
+/** Shows a code to approve elsewhere, and signs in once it has been. */
+function QuickConnect({ server, onBack }) {
+  const [code, setCode] = useState('');
+  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const ctrl = new AbortController();
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    setCode('');
+    setError('');
+    (async () => {
+      const { Code, Secret } = await quickConnectStart(server);
+      if (ctrl.signal.aborted) return;
+      setCode(Code);
+      let misses = 0;
+      while (!ctrl.signal.aborted) {
+        await wait(2500);
+        if (ctrl.signal.aborted) return;
+        let approved = false;
+        try {
+          approved = await quickConnectApproved(server, Secret, ctrl.signal);
+          misses = 0;
+        } catch (e) {
+          if (e.status === 404) throw new Error('That code has expired.');
+          if (++misses >= 5) throw new Error('Could not reach the server.');
+        }
+        if (approved && !ctrl.signal.aborted) return await quickConnectLogin(server, Secret);
+      }
+    })().catch((e) => !ctrl.signal.aborted && setError(e.status ? `Quick Connect did not work (${e.message}).` : e.message));
+    return () => ctrl.abort();
+  }, [server, attempt]);
+
+  return (
+    <div className="auth-form fade-in">
+      <p className="muted">
+        In a Jellyfin app where you're signed in, open your user menu, choose <strong>Quick Connect</strong> and enter this code:
+      </p>
+      <div className="qc-code" aria-live="polite">{error ? '' : code || '······'}</div>
+      {error ? (
+        <>
+          <div className="error">{error}</div>
+          <button type="button" className="btn btn-primary btn-block" onClick={() => setAttempt((n) => n + 1)}>
+            Get a new code
+          </button>
+        </>
+      ) : (
+        <p className="dim small" style={{ textAlign: 'center' }}>Waiting for approval…</p>
+      )}
+      <button type="button" className="btn btn-ghost btn-block" onClick={onBack}>
+        Use a password instead
+      </button>
+    </div>
+  );
+}
 
 export function Auth({ onCancel }) {
   // a fresh Jellyfin device id for this sign-in (becomes the new account's id)
@@ -11,6 +66,7 @@ export function Auth({ onCancel }) {
   const [server, setServer] = useState(localStorage.getItem(LAST_SERVER) || '');
   const [info, setInfo] = useState(null);
   const [users, setUsers] = useState([]);
+  const [quick, setQuick] = useState(false); // does the server offer Quick Connect?
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -25,7 +81,9 @@ export function Auth({ onCancel }) {
       const i = await getPublicInfo(url);
       setInfo({ ...i, url });
       localStorage.setItem(LAST_SERVER, url);
-      setUsers(await getPublicUsers(url).catch(() => []));
+      const [people, quick] = await Promise.all([getPublicUsers(url).catch(() => []), quickConnectEnabled(url)]);
+      setUsers(people);
+      setQuick(quick);
       setStep('login');
     } catch {
       setError(
@@ -77,6 +135,7 @@ export function Auth({ onCancel }) {
             </button>
           </form>
         )}
+        {step === 'quick' && <QuickConnect server={info.url} onBack={() => setStep('login')} />}
         {step === 'login' && (
           <form onSubmit={signIn} className="auth-form fade-in">
             <p className="muted">
@@ -112,6 +171,11 @@ export function Auth({ onCancel }) {
             <button className="btn btn-primary btn-block" disabled={!username || busy}>
               {busy ? 'Signing in…' : 'Sign in'}
             </button>
+            {quick && (
+              <button type="button" className="btn btn-glass btn-block" onClick={() => setStep('quick')}>
+                Sign in with a code
+              </button>
+            )}
             <button type="button" className="btn btn-ghost btn-block" onClick={() => setStep('server')}>
               Change server
             </button>

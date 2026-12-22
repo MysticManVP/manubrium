@@ -5,7 +5,9 @@ import { Problem } from '../components/Problem.jsx';
 import { Img } from '../components/Img.jsx';
 import { Row } from '../components/Row.jsx';
 import { Card, openItem, playItem, posterFor } from '../components/Card.jsx';
-import { IconCheck, IconHeart, IconPlay, IconStar, IconBolt, IconReplay } from '../components/Icons.jsx';
+import { canDownload, download, useDownloads } from '../lib/downloads.js';
+import { useWatchlist, setWatchlisted } from '../lib/watchlist.js';
+import { IconBookmark, IconCheck, IconHeart, IconPlay, IconStar, IconBolt, IconDownload, IconReplay } from '../components/Icons.jsx';
 import { runtime, endsAt, mediaBadges, progressOf, episodeLabel } from '../lib/format.js';
 import { navigate, entryMemory } from '../lib/router.js';
 import { peek, put, load, touch } from '../lib/cache.js';
@@ -106,8 +108,23 @@ function EpisodeList({ series, seasonId: initialSeason, watchedAt }) {
     };
   }, [season, series.Id, attempt, watchedAt]);
 
+  const have = useDownloads();
+  const missing = (episodes || []).filter((e) => e.LocationType !== 'Virtual' && !have.some((d) => d.itemId === e.Id));
+  const [adding, setAdding] = useState(false);
+  const [problem, setProblem] = useState('');
+  const downloadSeason = async () => {
+    setAdding(true);
+    setProblem('');
+    let failed = 0;
+    let why = '';
+    for (const e of missing) await download(e.Id).catch((x) => (failed++, (why = x.message)));
+    if (failed) setProblem(`${failed} of ${missing.length} could not be downloaded. ${why}`);
+    setAdding(false);
+  };
+
   return (
     <section className="episodes">
+      {problem && <div className="error" role="alert" style={{ marginBottom: 10 }}>{problem}</div>}
       <div className="season-tabs">
         {seasons.map((s) => (
           <button key={s.Id} className={s.Id === season ? 'on' : ''} onClick={() => setSeason(s.Id)}>
@@ -115,6 +132,11 @@ function EpisodeList({ series, seasonId: initialSeason, watchedAt }) {
             {s.UserData?.Played && <IconCheck />}
           </button>
         ))}
+        {canDownload && episodes?.length > 0 && missing.length > 0 && (
+          <button className="season-download" disabled={adding} onClick={downloadSeason}>
+            <IconDownload /> {adding ? 'Adding…' : 'Download season'}
+          </button>
+        )}
       </div>
       <div className="episode-list">
         {failed && <Problem onRetry={() => { setFailed(false); setAttempt((n) => n + 1); }} />}
@@ -224,6 +246,8 @@ export function Details({ id, query }) {
     };
   }, [id, attempt]);
 
+  const listed = useWatchlist().includes(id);
+  const copy = useDownloads().find((d) => d.itemId === id);
   if (error)
     return (
       <div className="page" style={{ paddingTop: 'var(--topbar)' }}>
@@ -243,7 +267,7 @@ export function Details({ id, query }) {
   const resumeTicks = ud.PlaybackPositionTicks || 0;
   const playable = !item.IsFolder && item.MediaType === 'Video';
   const people = (item.People || []).filter((p) => ['Actor', 'Director', 'GuestStar'].includes(p.Type)).slice(0, 24);
-  const directors = (item.People || []).filter((p) => p.Type === 'Director').map((p) => p.Name);
+  const directors = (item.People || []).filter((p) => p.Type === 'Director');
   const badges = playable ? mediaBadges(item) : [];
 
   const toggle = async (kind) => {
@@ -331,6 +355,32 @@ export function Details({ id, query }) {
             <button className={`btn btn-glass round ${ud.IsFavorite ? 'on fav' : ''}`} onClick={() => toggle('fav')} title="Favorite">
               <IconHeart />
             </button>
+            {canDownload && playable && item.CanDownload !== false && (
+              <button
+                className={`btn btn-glass round ${copy ? 'on' : ''}`}
+                onClick={() => {
+                  if (copy) return navigate('/downloads');
+                  setNote('');
+                  download(id).catch((e) => setNote(e.message));
+                }}
+                title={!copy ? 'Download' : copy.status === 'done' ? 'Downloaded' : `Downloading ${copy.size ? Math.round((copy.received / copy.size) * 100) : 0}%`}
+              >
+                {copy && copy.status !== 'done' ? <span className="small">{copy.size ? Math.round((copy.received / copy.size) * 100) : 0}%</span> : <IconDownload />}
+              </button>
+            )}
+            {['Movie', 'Series'].includes(item.Type) && (
+              <button
+                className={`btn btn-glass round ${listed ? 'on listed' : ''}`}
+                aria-pressed={listed}
+                onClick={() => {
+                  setNote('');
+                  setWatchlisted(id, !listed).catch(() => setNote('Your watchlist was not saved. Check your connection and try again.'));
+                }}
+                title={listed ? 'Remove from watchlist' : 'Add to watchlist'}
+              >
+                <IconBookmark />
+              </button>
+            )}
           </div>
           {note && <div className="error" role="alert" style={{ marginTop: 12 }}>{note}</div>}
           {item.Overview && <p className="overview">{item.Overview}</p>}
@@ -342,7 +392,13 @@ export function Details({ id, query }) {
             )}
             {directors.length > 0 && (
               <div>
-                <span className="dim">Director</span> {directors.join(', ')}
+                <span className="dim">Director</span>{' '}
+                {directors.map((p, i) => (
+                  <span key={p.Id}>
+                    {i > 0 && ', '}
+                    <button className="fact-link" onClick={() => navigate(`/person/${p.Id}`)}>{p.Name}</button>
+                  </span>
+                ))}
               </div>
             )}
             {item.Studios?.length > 0 && (
@@ -371,11 +427,11 @@ export function Details({ id, query }) {
         {people.length > 0 && (
           <Row title="Cast & crew">
             {people.map((p) => (
-              <div key={p.Id + p.Type} className="person">
+              <button key={p.Id + p.Type} className="person" onClick={() => navigate(`/person/${p.Id}`)}>
                 <Img src={personImage(p)} className="person-img" fallback={<span>{p.Name[0]}</span>} />
                 <div className="person-name">{p.Name}</div>
                 <div className="person-role dim">{p.Role || p.Type}</div>
-              </div>
+              </button>
             ))}
           </Row>
         )}

@@ -60,7 +60,9 @@ function show(apply, card) {
     if (pagePoster()) name(pagePoster(), 'none');
     name(card, 'poster');
   }
+  let late;
   const t = document.startViewTransition(() => {
+    clearTimeout(late);
     if (card) card.style.viewTransitionName = 'none';
     flushSync(next);
     if (card) return;
@@ -71,6 +73,8 @@ function show(apply, card) {
     if (pagePoster()) name(pagePoster(), 'none');
     name(back, 'poster');
   });
+  // if the graphics are too busy to start the animation, change the screen without it
+  late = setTimeout(() => t.skipTransition(), 400);
   t.ready.catch(() => {}); // skipped, e.g. by a quick second click; the screen still changes
   t.finished.catch(() => {}).then(() => named.forEach((el) => (el.style.viewTransitionName = '')));
 }

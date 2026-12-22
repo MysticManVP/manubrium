@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { getItem, getItems } from '../api/client.js';
+import { getItem, getItems, getFilterChoices } from '../api/client.js';
 import { playbackSettled } from '../api/playback.js';
 import { changedSince } from '../lib/cache.js';
 import { entryMemory } from '../lib/router.js';
 import { Card } from '../components/Card.jsx';
+import { IconFilter, IconSort } from '../components/Icons.jsx';
 import { Problem } from '../components/Problem.jsx';
 
 const PAGE = 60;
@@ -33,6 +34,25 @@ function typesFor(collectionType) {
   }
 }
 
+const NO_FILTERS = { genres: [], decades: [], rating: 0 };
+const RATINGS = [0, 6, 7, 8, 9];
+
+function Chips({ title, options, chosen, onToggle }) {
+  if (!options.length) return null;
+  return (
+    <div className="filter-group">
+      <h3>{title}</h3>
+      <div className="presets">
+        {options.map(([value, label]) => (
+          <button key={value} className={chosen.includes(value) ? 'on' : ''} aria-pressed={chosen.includes(value)} onClick={() => onToggle(value)}>
+            {label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function Library({ id }) {
   const [mem] = useState(entryMemory); // everything below, kept for when you come back
   const was = mem.library;
@@ -41,6 +61,10 @@ export function Library({ id }) {
   const [total, setTotal] = useState(was?.total ?? null);
   const [sort, setSort] = useState(was?.sort || SORTS[0]);
   const [filter, setFilter] = useState(was?.filter || 'all');
+  const [order, setOrder] = useState(was?.order || SORTS[0].order);
+  const [more, setMore] = useState(was?.more || NO_FILTERS);
+  const [open, setOpen] = useState(false);
+  const [choices, setChoices] = useState(null); // genres and years found in this library
   const loading = useRef(false);
   const sentinel = useRef(null);
   const gen = useRef(0);
@@ -58,12 +82,15 @@ export function Library({ id }) {
       startIndex: start,
       limit: PAGE,
       sortBy: sort.id === 'SortName' ? 'SortName' : `${sort.id},SortName`,
-      sortOrder: sort.order,
+      sortOrder: order,
+      genres: more.genres.join('|'),
+      years: more.decades.flatMap((d) => Array.from({ length: 10 }, (_, i) => d + i)),
+      minCommunityRating: more.rating || undefined,
       filters: filter === 'unplayed' ? 'IsUnplayed' : filter === 'favorites' ? 'IsFavorite' : filter === 'resumable' ? 'IsResumable' : undefined,
       enableImageTypes: IMAGES,
       ...typesFor(lib?.CollectionType),
     }),
-    [id, sort, filter, lib?.CollectionType],
+    [id, sort, order, filter, more, lib?.CollectionType],
   );
 
   const loadMore = useCallback(async (retry) => {
@@ -115,8 +142,17 @@ export function Library({ id }) {
   }, [query]);
 
   useEffect(() => {
-    if (total !== null) mem.library = { lib, items, total, sort, filter, shuffled: shuffled.current, at: mem.library?.at ?? Date.now() };
-  }, [mem, lib, items, total, sort, filter]);
+    if (total !== null) mem.library = { lib, items, total, sort, order, more, filter, shuffled: shuffled.current, at: mem.library?.at ?? Date.now() };
+  }, [mem, lib, items, total, sort, order, more, filter]);
+
+  useEffect(() => {
+    if (!open || choices || !lib) return;
+    getFilterChoices(id, typesFor(lib.CollectionType).includeItemTypes)
+      .then((r) => setChoices({ genres: r.Genres || [], decades: [...new Set((r.Years || []).filter((y) => y > 1800).map((y) => y - (y % 10)))].sort((a, b) => b - a) }))
+      .catch(() => setChoices({ genres: [], decades: [], failed: true }));
+  }, [open, choices, lib, id]);
+  const toggle = (kind, value) => setMore((m) => ({ ...m, [kind]: m[kind].includes(value) ? m[kind].filter((x) => x !== value) : [...m[kind], value] }));
+  const active = more.genres.length + more.decades.length + (more.rating ? 1 : 0);
 
   // Back from a title: refresh the badges of anything watched or changed in the meantime.
   useEffect(() => {
@@ -168,15 +204,45 @@ export function Library({ id }) {
               </button>
             ))}
           </div>
-          <select className="select" value={sort.id} onChange={(e) => setSort(SORTS.find((s) => s.id === e.target.value))}>
+          <select className="select" value={sort.id} aria-label="Sort by" onChange={(e) => {
+            const s = SORTS.find((x) => x.id === e.target.value);
+            setSort(s);
+            setOrder(s.order);
+          }}>
             {SORTS.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.label}
               </option>
             ))}
           </select>
+          {sort.id !== 'Random' && (
+            <button className="icon-btn" onClick={() => setOrder(order === 'Ascending' ? 'Descending' : 'Ascending')} title={order === 'Ascending' ? 'Lowest first' : 'Highest first'} aria-label="Reverse the order">
+              <IconSort />
+            </button>
+          )}
+          <button className={`btn btn-glass sm ${active ? 'filtering' : ''}`} aria-expanded={open} onClick={() => setOpen(!open)}>
+            <IconFilter /> Filters{active ? ` · ${active}` : ''}
+          </button>
         </div>
       </div>
+      {open && (
+        <div className="filters">
+          {!choices && <div className="dim">Loading…</div>}
+          {choices?.failed && <div className="dim">Could not load the genres and years.</div>}
+          {choices && (
+            <>
+              <Chips title="Genre" options={choices.genres.map((g) => [g, g])} chosen={more.genres} onToggle={(g) => toggle('genres', g)} />
+              <Chips title="Years" options={choices.decades.map((d) => [d, `${d}s`])} chosen={more.decades} onToggle={(d) => toggle('decades', d)} />
+              <Chips title="Rating" options={RATINGS.map((r) => [r, r ? `${r}+` : 'Any'])} chosen={[more.rating]} onToggle={(r) => setMore((m) => ({ ...m, rating: r }))} />
+            </>
+          )}
+          {active > 0 && (
+            <button className="link" onClick={() => setMore(NO_FILTERS)}>
+              Clear filters
+            </button>
+          )}
+        </div>
+      )}
       <div className={`grid ${square ? 'grid-square' : ''}`}>
         {items.map((it) => (
           <Card key={it.Id} item={it} variant={square ? 'square' : 'poster'} />
@@ -189,7 +255,7 @@ export function Library({ id }) {
           ))}
       </div>
       {failed && <Problem onRetry={() => loadMore(true)} />}
-      {total === 0 && <div className="empty">Nothing here yet.</div>}
+      {total === 0 && <div className="empty">{active || filter !== 'all' ? 'Nothing matches these filters.' : 'Nothing here yet.'}</div>}
       <div ref={sentinel} style={{ height: 1 }} />
     </div>
   );

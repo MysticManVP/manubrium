@@ -5,6 +5,8 @@
 // window that keeps downloading ahead of the playhead until it holds `mb` megabytes.
 // This works like mpv's --cache / --demuxer-max-bytes, but for the Chromium player.
 
+const os = require('os');
+
 const MB = 1024 * 1024;
 const CHUNK = 512 * 1024;
 const MAX_WINDOWS = 2; // main playback window + one for container probes (e.g. moov at end)
@@ -16,8 +18,9 @@ const timing = {
 };
 
 class Window {
-  constructor(url, startPos, maxBytes) {
+  constructor(url, header, startPos, maxBytes) {
     this.url = url;
+    this.header = header;
     this.max = maxBytes;
     this.backMax = Math.min(64 * MB, Math.floor(maxBytes / 4));
     this.chunks = []; // [{ start, buf }]
@@ -62,7 +65,7 @@ class Window {
   }
 
   _fetch(pos) {
-    return fetch(this.url, { headers: { Range: `bytes=${pos}-` }, signal: this.ctrl.signal });
+    return fetch(this.url, { headers: { Range: `bytes=${pos}-`, Authorization: this.header }, signal: this.ctrl.signal });
   }
 
   async _run(pos) {
@@ -201,6 +204,15 @@ class Window {
 
 const windows = new Map(); // url -> Window[]
 
+// Only servers the user is signed in to may be read, each with its own sign-in. The token travels in
+// a header, so it doesn't end up in the address (and from there in server logs).
+const allowed = new Map(); // origin -> Authorization header
+function allow(server, header) {
+  const { protocol, origin } = new URL(server);
+  if (!/^https?:$/.test(protocol)) throw new Error('Not a web address');
+  allowed.set(origin, String(header));
+}
+
 function pickWindow(url, pos, maxBytes) {
   let list = windows.get(url);
   if (!list) windows.set(url, (list = []));
@@ -210,7 +222,7 @@ function pickWindow(url, pos, maxBytes) {
     w._wake();
   }
   if (!w) {
-    w = new Window(url, pos, maxBytes);
+    w = new Window(url, allowed.get(new URL(url).origin), pos, maxBytes);
     // make room: windows nobody is reading go first, then the least recently used
     list.sort((a, b) => !!b.readers - !!a.readers || b.lastUsed - a.lastUsed);
     while (list.length >= MAX_WINDOWS) list.pop().destroy();
@@ -242,7 +254,9 @@ setInterval(sweep, 5000).unref?.();
 async function handle(request) {
   const u = new URL(request.url);
   const target = u.searchParams.get('u');
-  const maxBytes = Math.max(16, Math.min(8192, Number(u.searchParams.get('mb')) || 256)) * MB;
+  if (!URL.canParse(target) || !allowed.has(new URL(target).origin)) return new Response('Not allowed', { status: 403 });
+  // never more than a quarter of this computer's memory
+  const maxBytes = Math.min(Math.max(16, Math.min(8192, Number(u.searchParams.get('mb')) || 256)) * MB, Math.floor(os.totalmem() / 4));
   const range = /bytes=(\d+)-(\d*)/.exec(request.headers.get('range') || '');
   const start = range ? Number(range[1]) : 0;
 
@@ -304,7 +318,9 @@ async function handle(request) {
     { highWaterMark: 0 },
   );
 
-  const headers = { 'Content-Type': w.type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };
+  // media only: this must not be a way to load pages or scripts
+  const type = /^(video|audio)\//i.test(w.type) ? w.type : 'application/octet-stream';
+  const headers = { 'Content-Type': type, 'X-Content-Type-Options': 'nosniff', 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };
   if (end != null) headers['Content-Length'] = String(end - start + 1);
   if (range && total != null) {
     headers['Content-Range'] = `bytes ${start}-${end}/${total}`;
@@ -324,4 +340,4 @@ function clearAll() {
   windows.clear();
 }
 
-module.exports = { handle, stats, clearAll, sweep, timing };
+module.exports = { allow, handle, stats, clearAll, sweep, timing };

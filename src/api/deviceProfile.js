@@ -32,7 +32,8 @@ export function detectCapabilities() {
   return cached;
 }
 
-export function buildDeviceProfile() {
+/** burnImages: have the server draw Blu-ray/DVD subtitles into the picture (the app couldn't). */
+export function buildDeviceProfile({ burnImages = false } = {}) {
   const c = detectCapabilities();
   const s = getSettings();
   const hevc = c.hevc && s.allowHevc;
@@ -145,6 +146,8 @@ export function buildDeviceProfile() {
         Format,
         Method: 'External',
       })),
+      // drawn by the app; servers that can't hand them over fall through to Encode
+      ...(burnImages ? [] : [{ Format: 'pgssub', Method: 'External' }, { Format: 'vobsub', Container: 'mks', Method: 'External' }]),
       ...['pgssub', 'pgs', 'dvdsub', 'dvbsub', 'vobsub'].map((Format) => ({ Format, Method: 'Encode' })),
     ],
     ResponseProfiles: [{ Type: 'Video', Container: 'm4v', MimeType: 'video/mp4' }],

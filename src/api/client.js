@@ -1,5 +1,5 @@
 // Thin Jellyfin REST client (targets Jellyfin 10.9+ routes).
-export const CLIENT = { name: 'Manubrium', version: '0.1.0' };
+export const CLIENT = { name: 'Manubrium', version: __APP_VERSION__ };
 
 // ---------- accounts ----------
 // Several accounts can be signed in at once (same or different servers). Each has its own
@@ -33,11 +33,28 @@ try {
 } catch {
   accounts = [];
 }
+// On Windows the tokens live encrypted in the desktop app (electron/vault.cjs), not in localStorage.
+let sealed = window.manubrium?.tokens?.() || {}; // account key -> token known to be stored there
+accounts = accounts.map((a) => (a.token ? a : { ...a, token: sealed[a.key] })).filter((a) => a.token);
 let auth = accounts.find((a) => a.key === localStorage.getItem(ACTIVE_KEY)) || accounts[0] || null;
 
 const listeners = new Set();
+const writeAccounts = () =>
+  localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(accounts.map((a) => (sealed[a.key] === a.token ? { ...a, token: undefined } : a))));
+let sealing = Promise.resolve();
+function seal() {
+  const tokens = Object.fromEntries(accounts.map((a) => [a.key, a.token]));
+  if (!window.manubrium?.saveTokens || JSON.stringify(tokens) === JSON.stringify(sealed)) return;
+  sealing = sealing.then(async () => {
+    // plain copies are dropped only after the encrypted ones are safely stored
+    if (!(await window.manubrium.saveTokens(tokens).catch(() => false))) return;
+    sealed = tokens;
+    writeAccounts();
+  });
+}
 function persist() {
-  localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(accounts));
+  writeAccounts();
+  seal();
   if (auth) localStorage.setItem(ACTIVE_KEY, auth.key);
   else localStorage.removeItem(ACTIVE_KEY);
   localStorage.removeItem(LEGACY_AUTH_KEY);
@@ -181,11 +198,19 @@ export const getPublicInfo = (server) => request('/System/Info/Public', { server
 export const getPublicUsers = (server) => request('/Users/Public', { server });
 
 export async function login(server, username, password) {
-  const res = await request('/Users/AuthenticateByName', {
-    method: 'POST',
-    server,
-    body: { Username: username, Pw: password },
-  });
+  await finishLogin(server, await request('/Users/AuthenticateByName', { method: 'POST', server, body: { Username: username, Pw: password } }));
+}
+
+// Quick Connect: the server gives a code, you approve it on a device that is already signed in.
+export const quickConnectEnabled = (server) => request('/QuickConnect/Enabled', { server }).then((r) => r === true).catch(() => false);
+export const quickConnectStart = (server) => request('/QuickConnect/Initiate', { method: 'POST', server });
+export const quickConnectApproved = (server, secret, signal) =>
+  request('/QuickConnect/Connect', { server, query: { secret }, signal }).then((r) => !!r?.Authenticated);
+export async function quickConnectLogin(server, secret) {
+  await finishLogin(server, await request('/Users/AuthenticateWithQuickConnect', { method: 'POST', server, body: { Secret: secret } }));
+}
+
+async function finishLogin(server, res) {
   const info = await getPublicInfo(server).catch(() => ({}));
   setAuth({
     server,
@@ -236,6 +261,12 @@ export const getEpisodes = (seriesId, seasonId) =>
     query: { userId: uid(), seasonId, fields: [...ITEM_FIELDS, 'MediaStreams'] },
   });
 
+/** Ids of this episode and the ones after it. */
+export const getEpisodesFrom = (item, limit = 50) =>
+  request(`/Shows/${item.SeriesId}/Episodes`, { query: { userId: uid(), startItemId: item.Id, limit, enableImages: false, enableUserData: false } }).then((r) =>
+    (r.Items || []).map((i) => i.Id),
+  );
+
 export async function getNextEpisode(item) {
   if (item.Type !== 'Episode' || !item.SeriesId) return null;
   const res = await request(`/Shows/${item.SeriesId}/Episodes`, {
@@ -272,6 +303,13 @@ export const setPlayed = (id, played) =>
 
 export const setFavorite = (id, fav) =>
   request(`/UserFavoriteItems/${id}`, { method: fav ? 'POST' : 'DELETE', query: { userId: uid() } });
+
+/** Sets where a title resumes. 0 takes it out of Continue Watching without marking it watched. */
+export const setResumePoint = (id, ticks) =>
+  request(`/UserItems/${id}/UserData`, { method: 'POST', query: { userId: uid() }, body: { PlaybackPositionTicks: ticks } });
+
+/** Genres and years that occur in a library. */
+export const getFilterChoices = (parentId, includeItemTypes) => request('/Items/Filters', { query: { userId: uid(), parentId, includeItemTypes } });
 
 // ---------- images ----------
 const IMG_SOURCES = {

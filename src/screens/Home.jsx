@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { getResume, getNextUp, getLatest, getItems, imageFor } from '../api/client.js';
+import { setResumePoint, getResume, getNextUp, getLatest, getItems, imageFor } from '../api/client.js';
 import { playbackSettled } from '../api/playback.js';
-import { peek, put, load } from '../lib/cache.js';
+import { useWatchlist } from '../lib/watchlist.js';
+import { peek, put, load, touch } from '../lib/cache.js';
 import { Row, RowSkeleton } from '../components/Row.jsx';
 import { Img } from '../components/Img.jsx';
 import { Problem } from '../components/Problem.jsx';
 import { openItem, playItem } from '../components/Card.jsx';
 import { IconInfo, IconPause, IconPlay, IconStar } from '../components/Icons.jsx';
+import { useDownloads } from '../lib/downloads.js';
+import { navigate } from '../lib/router.js';
 import { runtime } from '../lib/format.js';
 
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -112,6 +115,10 @@ export function Home({ views, offline, onRetry }) {
   // null = not known yet
   const [resume, setResume] = useState(() => peek('home:resume') || null);
   const [nextUp, setNextUp] = useState(() => peek('home:nextup') || null);
+  const [removed, setRemoved] = useState(null); // { item, failed } last taken out of Continue watching
+  const ready = useDownloads().filter((d) => d.status === 'done').length;
+  const listIds = useWatchlist();
+  const [listed, setListed] = useState(() => peek('home:watchlist') || []);
   const [latest, setLatest] = useState(() => peek('home:latest') || {});
   const [hero, setHero] = useState(() => peek('home:hero') || []);
 
@@ -124,11 +131,14 @@ export function Home({ views, offline, onRetry }) {
           if (alive) set(r.Items || []);
         })
         .catch(() => alive && set((old) => old || []));
-    playbackSettled().then(() => {
-      if (!alive) return;
-      fill('home:resume', getResume, setResume);
-      fill('home:nextup', getNextUp, setNextUp);
-    });
+    const progress = () =>
+      playbackSettled().then(() => {
+        if (!alive) return;
+        fill('home:resume', getResume, setResume);
+        fill('home:nextup', getNextUp, setNextUp);
+      });
+    progress();
+    window.addEventListener('manubrium:changed', progress); // watched on another device
     // the same banner for a while, so coming back to Home feels like the same place
     load(
       'home:hero',
@@ -150,6 +160,7 @@ export function Home({ views, offline, onRetry }) {
       .catch(() => {});
     return () => {
       alive = false;
+      window.removeEventListener('manubrium:changed', progress);
     };
   }, []);
 
@@ -166,10 +177,70 @@ export function Home({ views, offline, onRetry }) {
       );
   }, [views]);
 
+  // the watchlist holds ids; look up the titles, keeping its order
+  const listKey = listIds.join();
+  useEffect(() => {
+    if (!listKey) return setListed([]);
+    let alive = true;
+    const order = listKey.split(',').slice(0, 60);
+    getItems({ ids: order })
+      .then((r) => {
+        const byId = new Map((r.Items || []).map((i) => [i.Id, i]));
+        const items = order.map((i) => byId.get(i)).filter(Boolean);
+        put('home:watchlist', items);
+        if (alive) setListed(items);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [listKey]);
+
+  const showResume = (items) => {
+    put('home:resume', items);
+    setResume(items);
+  };
+  const remove = async (item) => {
+    const before = resume;
+    showResume(resume.filter((i) => i.Id !== item.Id));
+    setRemoved({ item, before });
+    try {
+      await setResumePoint(item.Id, 0);
+      touch(item.Id);
+    } catch {
+      showResume(before);
+      setRemoved({ failed: true });
+    }
+  };
+  const undo = async () => {
+    const { item, before } = removed;
+    setRemoved(null);
+    showResume(before);
+    try {
+      await setResumePoint(item.Id, item.UserData?.PlaybackPositionTicks || 0);
+      touch(item.Id);
+    } catch {
+      showResume(before.filter((i) => i.Id !== item.Id));
+      setRemoved({ failed: true });
+    }
+  };
+  useEffect(() => {
+    if (!removed) return;
+    const t = setTimeout(() => setRemoved(null), 7000);
+    return () => clearTimeout(t);
+  }, [removed]);
+
   if (offline)
     return (
       <div className="page home" style={{ paddingTop: 'var(--topbar)' }}>
         <Problem onRetry={onRetry} />
+        {ready > 0 && (
+          <div className="empty" style={{ paddingTop: 0 }}>
+            <button className="btn btn-primary" onClick={() => navigate('/downloads')}>
+              Watch your downloads ({ready})
+            </button>
+          </div>
+        )}
       </div>
     );
   return (
@@ -178,16 +249,29 @@ export function Home({ views, offline, onRetry }) {
       <div className="rows">
         {resume && nextUp ? (
           <>
-            <Row title="Continue watching" items={resume} variant="thumb" />
+            <Row title="Continue watching" items={resume} variant="thumb" onRemove={remove} />
             <Row title="Next up" items={nextUp} variant="thumb" />
           </>
         ) : (
           <RowSkeleton variant="thumb" />
         )}
+        <Row title="Watchlist" items={listed} />
         {views.filter(hasLatest).map((v) =>
           latest[v.Id] ? <Row key={v.Id} title={`Recently added in ${v.Name}`} items={latest[v.Id]} /> : <RowSkeleton key={v.Id} />,
         )}
       </div>
+      {removed && (
+        <div className="snack glass" role="status">
+          {removed.failed ? (
+            'That change was not saved. Check your connection.'
+          ) : (
+            <>
+              Removed from Continue watching
+              <button onClick={undo}>Undo</button>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }

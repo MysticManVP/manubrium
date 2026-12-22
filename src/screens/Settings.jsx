@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useSettings, updateSettings } from '../lib/settings.js';
+import { useUpdate, checkForUpdate, downloadUpdate } from '../lib/update.js';
 import { LANGS, SUB_MODES } from '../lib/lang.js';
 import { detectCapabilities } from '../api/deviceProfile.js';
 import { getAuth, CLIENT, signOutAll, getAccounts } from '../api/client.js';
@@ -149,6 +150,48 @@ function UninstallPanel() {
   );
 }
 
+function DiscordToggle({ value }) {
+  const [available, setAvailable] = useState(false);
+  useEffect(() => {
+    window.manubrium?.discordAvailable?.().then(setAvailable).catch(() => {});
+  }, []);
+  if (!available) return null;
+  return <Toggle label="Show what I'm watching on Discord" hint="Shares the title and how far along you are with anyone who can see your Discord profile." value={value} onChange={(v) => updateSettings({ discord: v })} />;
+}
+
+function UpdatePanel({ auto }) {
+  const { status, latest } = useUpdate();
+  if (!window.manubrium?.checkUpdate) return null;
+  const text = {
+    idle: `You have version ${CLIENT.version}.`,
+    checking: 'Checking…',
+    current: `You have the newest version (${CLIENT.version}).`,
+    available: `Version ${latest} is out. You have ${CLIENT.version}.`,
+    failed: 'Could not check for updates. Try again later.',
+  }[status];
+  return (
+    <section className="panel glass">
+      <h2>Updates</h2>
+      <div className="setting">
+        <div>
+          <div aria-live="polite">{text}</div>
+          {status === 'available' && <div className="dim small">Downloads the installer in your browser. Close Manubrium, then run it.</div>}
+        </div>
+        {status === 'available' ? (
+          <button className="btn btn-primary sm" onClick={downloadUpdate}>
+            Download update
+          </button>
+        ) : (
+          <button className="btn btn-glass sm" disabled={status === 'checking'} onClick={checkForUpdate}>
+            Check for updates
+          </button>
+        )}
+      </div>
+      <Toggle label="Check automatically" hint="Asks GitHub for the latest version number. Nothing about you or your server is sent." value={auto} onChange={(v) => updateSettings({ checkUpdates: v })} />
+    </section>
+  );
+}
+
 export function Settings() {
   const s = useSettings();
   const caps = detectCapabilities();
@@ -218,14 +261,48 @@ export function Settings() {
         <Toggle label="Allow HEVC (H.265)" hint={caps.hevc ? 'Hardware decoding detected.' : 'Not supported by this device.'} value={s.allowHevc && caps.hevc} onChange={(v) => updateSettings({ allowHevc: v })} />
         <Toggle label="Allow AV1" hint={caps.av1 ? 'Decoder available.' : 'Not supported by this device.'} value={s.allowAv1 && caps.av1} onChange={(v) => updateSettings({ allowAv1: v })} />
         <Toggle label="Autoplay next episode" value={s.autoplayNext} onChange={(v) => updateSettings({ autoplayNext: v })} />
+        <Toggle label="Allow control from other devices" hint="Use the Jellyfin app on your phone as a remote: pick Manubrium from its cast menu." value={s.remoteControl} onChange={(v) => updateSettings({ remoteControl: v })} />
+        <DiscordToggle value={s.discord} />
         <Toggle label="Skip intros automatically" hint="Uses the server's media segments (Jellyfin 10.10+)." value={s.autoSkipIntro} onChange={(v) => updateSettings({ autoSkipIntro: v })} />
+      </section>
+
+      <section className="panel glass">
+        <h2>Subtitle style</h2>
+        <div className={`sub-preview subs-look color-${s.subtitleColor} box-${s.subtitleBox}`} aria-hidden="true">
+          <div className="cue" style={{ fontSize: `${(22 * s.subtitleSize) / 100}px` }}>This is how subtitles will look.</div>
+        </div>
         <label className="setting">
-          <div>Subtitle size</div>
+          <div>Size</div>
           <div className="range-wrap">
             <input type="range" min="60" max="180" step="10" value={s.subtitleSize} onChange={(e) => updateSettings({ subtitleSize: Number(e.target.value) })} />
             <span className="dim">{s.subtitleSize}%</span>
           </div>
         </label>
+        <label className="setting">
+          <div>Color</div>
+          <select className="select" value={s.subtitleColor} onChange={(e) => updateSettings({ subtitleColor: e.target.value })}>
+            <option value="white">White</option>
+            <option value="yellow">Yellow</option>
+            <option value="green">Green</option>
+            <option value="grey">Grey</option>
+          </select>
+        </label>
+        <label className="setting">
+          <div>Background</div>
+          <select className="select" value={s.subtitleBox} onChange={(e) => updateSettings({ subtitleBox: e.target.value })}>
+            <option value="none">None</option>
+            <option value="soft">Soft</option>
+            <option value="solid">Solid black</option>
+          </select>
+        </label>
+        <label className="setting">
+          <div>Raise from the bottom</div>
+          <div className="range-wrap">
+            <input type="range" min="0" max="30" step="1" value={s.subtitleRaise} onChange={(e) => updateSettings({ subtitleRaise: Number(e.target.value) })} />
+            <span className="dim">{s.subtitleRaise}%</span>
+          </div>
+        </label>
+        <Toggle label="Use the video's own styling" hint="Shows ASS subtitles (common in anime) with their original fonts, colors and positions. The style above applies to the rest." value={s.styledSubs} onChange={(v) => updateSettings({ styledSubs: v })} />
       </section>
 
       <section className="panel glass">
@@ -239,6 +316,8 @@ export function Settings() {
           ))}
         </div>
       </section>
+
+      <UpdatePanel auto={s.checkUpdates} />
 
       <UninstallPanel />
 

@@ -22,6 +22,7 @@ async function serve(size, opts = {}) {
   const srv = http.createServer((req, res) => {
     const start = Number(/bytes=(\d+)/.exec(req.headers.range || '')?.[1] || 0);
     state.requests++;
+    state.auth = req.headers.authorization;
     state.starts.push(start);
     if (opts.hook?.(req, res, start, state.requests, body)) return;
     res.writeHead(206, { 'content-range': `bytes ${start}-${size - 1}/${size}`, 'content-length': size - start, 'content-type': 'video/mp4' });
@@ -29,6 +30,8 @@ async function serve(size, opts = {}) {
   });
   servers.push(srv);
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  state.port = srv.address().port;
+  cache.allow(`http://127.0.0.1:${state.port}`, 'secret');
   state.url = `manubrium-stream://cache/?mb=${opts.mb || 16}&u=${encodeURIComponent(`http://127.0.0.1:${srv.address().port}/v.mp4`)}`;
   return state;
 }
@@ -52,10 +55,19 @@ const partial = (res, body, start, bytes) => {
   res.write(body.subarray(start, start + bytes));
 };
 
+test('reads only servers it was told about', async () => {
+  for (const u of ['http://127.0.0.1:1/x', 'file:///etc/passwd', 'nonsense', '']) {
+    const res = await cache.handle(new Request(`manubrium-stream://cache/?u=${encodeURIComponent(u)}`));
+    assert.equal(res.status, 403, u);
+  }
+  assert.throws(() => cache.allow('file:///c:/', 'x'));
+});
+
 test('delivers the whole file intact', { concurrency: true }, async () => {
   const s = await serve(20 * MB);
   const { reader } = await open(s);
   assert.equal(await readAll(reader, 0), 20 * MB);
+  assert.equal(s.auth, 'secret');
 });
 
 test('all timing cases', { concurrency: true }, async (t) => {

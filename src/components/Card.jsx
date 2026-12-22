@@ -1,10 +1,11 @@
 import { memo } from 'react';
 import { Img } from './Img.jsx';
-import { getItem, imageFor } from '../api/client.js';
+import { getEpisodesFrom, getItem, imageFor } from '../api/client.js';
 import { navigate } from '../lib/router.js';
+import { inGroup, playInGroup } from '../lib/together.js';
 import { put, load } from '../lib/cache.js';
 import { episodeLabel, progressOf } from '../lib/format.js';
-import { IconCheck, IconPlay } from './Icons.jsx';
+import { IconCheck, IconClose, IconPlay } from './Icons.jsx';
 
 let hoverTimer;
 let warming = 0;
@@ -32,8 +33,16 @@ export function openItem(item, card) {
   else navigate(`/item/${item.Id}`, { card });
 }
 
+/** In a group, an episode brings the ones after it along, so the group can move on by itself. */
+async function groupPlay(item, ticks) {
+  let ids = [item.Id];
+  if (item.Type === 'Episode' && item.SeriesId) ids = await getEpisodesFrom(item).then((l) => (l.length ? l : ids)).catch(() => ids);
+  playInGroup(ids, 0, ticks);
+}
+
 export function playItem(item, fromStart = false) {
   const t = !fromStart && item.UserData?.PlaybackPositionTicks ? item.UserData.PlaybackPositionTicks : 0;
+  if (inGroup()) return groupPlay(item, t);
   navigate(`/play/${item.Id}${t ? `?t=${t}` : ''}`);
 }
 
@@ -46,7 +55,7 @@ export function posterFor(item, width) {
 }
 
 /** variant: 'poster' (2:3) | 'thumb' (16:9) | 'square' */
-export const Card = memo(function Card({ item, variant = 'poster', showTitle = true, onClick }) {
+export const Card = memo(function Card({ item, variant = 'poster', showTitle = true, onClick, onRemove }) {
   const isThumb = variant === 'thumb';
   const img = isThumb
     ? imageFor(item, 'Thumb', { width: 560 }) ||
@@ -73,6 +82,7 @@ export const Card = memo(function Card({ item, variant = 'poster', showTitle = t
       onPointerLeave={cool}
       onFocus={() => warm(item)}
       onBlur={cool}
+      onKeyDown={onRemove && ((e) => e.key === 'Delete' && onRemove(item))}
     >
       <div className="card-media" data-poster={isThumb ? undefined : item.Id}>
         <Img src={img} alt={item.Name} fallback={<span className="card-fallback">{item.Name}</span>} />
@@ -80,6 +90,11 @@ export const Card = memo(function Card({ item, variant = 'poster', showTitle = t
         {isThumb && (
           <div className="card-play" onClick={(e) => { e.stopPropagation(); playItem(item); }}>
             <IconPlay />
+          </div>
+        )}
+        {onRemove && (
+          <div className="card-remove" title="Remove from this row (Delete)" onClick={(e) => { e.stopPropagation(); onRemove(item); }}>
+            <IconClose />
           </div>
         )}
         {played && <span className="badge-corner"><IconCheck /></span>}

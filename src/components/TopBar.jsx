@@ -2,7 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { BrandMark } from './BrandMark.jsx';
 import { navigate } from '../lib/router.js';
 import { getAuth, getAccounts, switchAccount, logout, userImage } from '../api/client.js';
-import { IconHome, IconSearch, IconSettings, IconLogout, IconCheck, IconPlus } from './Icons.jsx';
+import { useUpdate, downloadUpdate } from '../lib/update.js';
+import { canDownload, useDownloads } from '../lib/downloads.js';
+import { Together } from './Together.jsx';
+import { IconDownload, IconHome, IconSearch, IconSettings, IconLogout, IconCheck, IconPlus } from './Icons.jsx';
 
 export function TopBar({ route, views }) {
   const [scrolled, setScrolled] = useState(false);
@@ -29,6 +32,8 @@ export function TopBar({ route, views }) {
     return () => el.removeEventListener('scroll', on);
   }, [route.entry]);
 
+  const update = useUpdate();
+  const downloading = useDownloads().filter((d) => ['queued', 'downloading'].includes(d.status)).length;
   const auth = getAuth();
   const avatar = userImage(auth);
   const isActive = (name, id) => route.name === name && (!id || route.id === id);
@@ -52,6 +57,18 @@ export function TopBar({ route, views }) {
         ))}
       </nav>
       <div className="topbar-actions">
+        {update.status === 'available' && (
+          <button className="update-pill" onClick={downloadUpdate} title={`Download Manubrium ${update.latest}`}>
+            <IconDownload /> Update
+          </button>
+        )}
+        {canDownload && (
+          <button className={`icon-btn ${isActive('downloads') ? 'active' : ''}`} onClick={() => navigate('/downloads')} aria-label="Downloads" title="Downloads">
+            <IconDownload />
+            {downloading > 0 && <span className="dot-count">{downloading}</span>}
+          </button>
+        )}
+        <Together />
         <button className={`icon-btn ${isActive('search') ? 'active' : ''}`} onClick={() => navigate('/search')} aria-label="Search"><IconSearch /></button>
         <button className={`icon-btn ${isActive('settings') ? 'active' : ''}`} onClick={() => navigate('/settings')} aria-label="Settings"><IconSettings /></button>
         <div className="avatar-wrap" ref={wrapRef}>

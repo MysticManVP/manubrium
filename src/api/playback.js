@@ -11,7 +11,7 @@ export const TICKS = 10_000_000;
  *                 | true (re-encode: the decoder rejected the original streams)
  */
 export async function getPlaybackInfo(itemId, opts = {}) {
-  const { startTicks = 0, audioIndex, subIndex, mediaSourceId, forceTranscode = false, maxBitrate } = opts;
+  const { startTicks = 0, audioIndex, subIndex, mediaSourceId, forceTranscode = false, maxBitrate, burnImages } = opts;
   const s = getSettings();
   const bitrate = maxBitrate || s.maxBitrate || 400_000_000;
   return request(`/Items/${itemId}/PlaybackInfo`, {
@@ -19,7 +19,7 @@ export async function getPlaybackInfo(itemId, opts = {}) {
     query: { userId: getAuth().userId },
     body: {
       UserId: getAuth().userId,
-      DeviceProfile: buildDeviceProfile(),
+      DeviceProfile: buildDeviceProfile({ burnImages }),
       StartTimeTicks: startTicks,
       AudioStreamIndex: audioIndex,
       SubtitleStreamIndex: subIndex,
@@ -79,7 +79,6 @@ export function resolveSource(itemId, info, mediaSourceId) {
       static: true,
       mediaSourceId: source.Id,
       deviceId: deviceId(),
-      api_key: token,
       ApiKey: token,
       PlaySessionId: info.PlaySessionId,
       Tag: source.ETag,
@@ -103,8 +102,8 @@ export function resolveSource(itemId, info, mediaSourceId) {
   throw new Error('The server could not find a way to play this item.');
 }
 
-export function subtitleUrl(itemId, mediaSourceId, index) {
-  return buildUrl(`/Videos/${itemId}/${mediaSourceId}/Subtitles/${index}/0/Stream.vtt`, { api_key: getAuth().token, ApiKey: getAuth().token });
+export function subtitleUrl(itemId, mediaSourceId, index, format = 'vtt') {
+  return buildUrl(`/Videos/${itemId}/${mediaSourceId}/Subtitles/${index}/0/Stream.${format}`, { ApiKey: getAuth().token });
 }
 
 export function trickplayFor(item, mediaSourceId) {

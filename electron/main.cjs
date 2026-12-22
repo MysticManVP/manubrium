@@ -1,9 +1,12 @@
-const { app, BrowserWindow, ipcMain, powerSaveBlocker, shell, protocol } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, powerSaveBlocker, session, shell, protocol } = require('electron');
 const streamCache = require('./streamCache.cjs');
+const vault = require('./vault.cjs');
+const discord = require('./discord.cjs');
+const { Downloads } = require('./downloads.cjs');
 
 // Custom scheme that serves direct-play files through the read-ahead cache.
 protocol.registerSchemesAsPrivileged([
-  { scheme: 'manubrium-stream', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true, bypassCSP: true } },
+  { scheme: 'manubrium-stream', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true } },
 ]);
 const path = require('path');
 
@@ -17,6 +20,9 @@ let blockerId = null;
 
 function createWindow() {
   win = new BrowserWindow({
+    // reopens where it was closed: size, position, monitor, maximized
+    name: 'main',
+    windowStatePersistence: true,
     width: 1440,
     height: 900,
     minWidth: 960,
@@ -31,7 +37,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      backgroundThrottling: false,
+      sandbox: true,
     },
   });
 
@@ -46,11 +52,56 @@ function createWindow() {
     return { action: 'deny' };
   });
 
+  // The window only ever shows the app itself.
+  win.webContents.on('will-navigate', (e, url) => {
+    if (url.split('#')[0] !== win.webContents.getURL().split('#')[0]) e.preventDefault();
+  });
+  win.webContents.on('will-attach-webview', (e) => e.preventDefault());
+
   win.on('enter-full-screen', () => win.webContents.send('fullscreen', true));
   win.on('leave-full-screen', () => win.webContents.send('fullscreen', false));
 }
 
-ipcMain.on('playing', (_e, playing) => {
+// Messages count only when they come from the app's own page.
+const own = (e) => !!win && !win.isDestroyed() && e.senderFrame === win.webContents.mainFrame;
+const on = (name, fn) => ipcMain.on(name, (e, ...args) => own(e) && fn(e, ...args));
+const answer = (name, fn) =>
+  ipcMain.handle(name, (e, ...args) => {
+    if (!own(e)) throw new Error('Not allowed');
+    return fn(e, ...args);
+  });
+
+ipcMain.on('vault-get', (e) => (e.returnValue = own(e) ? vault.get() : {}));
+answer('vault-save', (_e, tokens) => vault.save(tokens));
+answer('stream-allow', (_e, server, header) => streamCache.allow(server, header));
+answer('discord-available', () => discord.available());
+on('discord', (_e, video) => discord.set(video));
+
+let downloads = null; // created once the app is ready
+const downloadFolder = () => path.join(app.getPath('videos'), 'Manubrium');
+answer('dl-list', () => downloads.list());
+answer('dl-add', (_e, job) => downloads.add(job));
+answer('dl-remove', (_e, id) => downloads.remove(id));
+on('dl-pause', (_e, id) => downloads.pause(id));
+on('dl-resume', (_e, id) => downloads.resume(id));
+on('dl-signin', (_e, account, server, header) => downloads.signIn(account, server, header));
+on('dl-progress', (_e, id, p) => downloads.progress(id, p));
+on('dl-show', () => {
+  const dir = downloads.root || downloadFolder();
+  require('fs').mkdirSync(dir, { recursive: true });
+  shell.openPath(dir);
+});
+answer('dl-choose', async () => {
+  const r = await dialog.showOpenDialog(win, { title: 'Where should downloads go?', defaultPath: downloads.root || downloadFolder(), properties: ['openDirectory', 'createDirectory'] });
+  if (r.canceled || !r.filePaths[0]) return;
+  // a folder of its own, so deleting a download never touches anything else there
+  downloads.root = path.basename(r.filePaths[0]) === 'Manubrium' ? r.filePaths[0] : path.join(r.filePaths[0], 'Manubrium');
+  downloads.save();
+});
+
+on('playing', (_e, playing) => {
+  // keep up to speed in the background only while something is playing
+  win.webContents.setBackgroundThrottling(!playing);
   if (playing && blockerId === null) blockerId = powerSaveBlocker.start('prevent-display-sleep');
   if (!playing && blockerId !== null) {
     powerSaveBlocker.stop(blockerId);
@@ -62,10 +113,10 @@ ipcMain.on('playing', (_e, playing) => {
 // mouse events (drag regions, caption area, DPI quirks on mixed-scale monitors).
 let cursorTimer = null;
 let lastCursor = null;
-ipcMain.on('watch-cursor', (_e, on) => {
+on('watch-cursor', (_e, active) => {
   clearInterval(cursorTimer);
   cursorTimer = null;
-  if (!on) return;
+  if (!active) return;
   const { screen } = require('electron');
   cursorTimer = setInterval(() => {
     if (!win || win.isDestroyed() || !win.isVisible() || win.isMinimized()) return;
@@ -78,15 +129,19 @@ ipcMain.on('watch-cursor', (_e, on) => {
   }, 150);
 });
 
-ipcMain.on('set-fullscreen', (_e, on) => win && win.setFullScreen(!!on));
-ipcMain.handle('is-fullscreen', () => (win ? win.isFullScreen() : false));
+on('set-fullscreen', (_e, full) => win.setFullScreen(!!full));
+answer('is-fullscreen', () => win.isFullScreen());
 
-ipcMain.handle('cache-stats', () => streamCache.stats());
-ipcMain.on('cache-clear', () => streamCache.clearAll());
+answer('cache-stats', () => streamCache.stats());
+on('cache-clear', () => streamCache.clearAll());
+
+const update = require('./update.cjs');
+answer('update-check', () => update.check(app.getVersion()));
+on('update-download', () => update.link() && shell.openExternal(update.link()));
 
 const uninstall = require('./uninstall.cjs');
-ipcMain.handle('uninstall-info', () => uninstall.info());
-ipcMain.handle('uninstall', () => {
+answer('uninstall-info', () => uninstall.info());
+answer('uninstall', () => {
   streamCache.clearAll();
   return uninstall.run();
 });
@@ -99,9 +154,20 @@ app.on('second-instance', () => {
   win.focus();
 });
 
-app.whenReady().then(() => {
+// The page may go fullscreen and use installed fonts (subtitles). Nothing else is needed.
+const PERMISSIONS = ['fullscreen', 'local-fonts'];
+
+app.whenReady().then(async () => {
   if (!app.hasSingleInstanceLock()) return;
-  protocol.handle('manubrium-stream', (req) => streamCache.handle(req));
+  session.defaultSession.setPermissionRequestHandler((_wc, name, done) => done(PERMISSIONS.includes(name)));
+  session.defaultSession.setPermissionCheckHandler((_wc, name) => PERMISSIONS.includes(name));
+  await vault.open();
+  downloads = new Downloads({
+    store: path.join(app.getPath('userData'), 'downloads.json'),
+    folder: downloadFolder,
+    changed: (list) => win && !win.isDestroyed() && win.webContents.send('dl-changed', list),
+  });
+  protocol.handle('manubrium-stream', (req) => (new URL(req.url).hostname === 'offline' ? downloads.serve(req) : streamCache.handle(req)));
   createWindow();
 });
 app.on('window-all-closed', () => app.quit());

@@ -25,7 +25,7 @@ export function RowSkeleton({ variant = 'poster' }) {
   );
 }
 
-export function Row({ title, items, variant = 'poster', action, children }) {
+export function Row({ title, items, variant = 'poster', action, children, onRemove }) {
   const ref = useRef(null);
   const [edges, setEdges] = useState({ start: true, end: false });
   const [mem] = useState(() => (entryMemory().rows ??= {})); // sideways scroll, kept for going back
@@ -61,7 +61,7 @@ export function Row({ title, items, variant = 'poster', action, children }) {
             mem[title] = ref.current.scrollLeft;
             update();
           }}>
-          {children || items.map((it) => <Card key={it.Id} item={it} variant={variant} />)}
+          {children || items.map((it) => <Card key={it.Id} item={it} variant={variant} onRemove={onRemove} />)}
         </div>
         {!edges.end && <button className="row-arrow right" onClick={() => scroll(1)} aria-label="Scroll right"><IconNext /></button>}
       </div>

@@ -11,8 +11,8 @@ Its sibling is the LG webOS TV app (`manubrium-tv`, a separate repo). They share
 ## Get set up on a new machine
 
 1. Install Node.js 22 and git.
-2. Clone the private `manubrium` repo from your GitHub account. A short path is best (see the
-   NSIS note below).
+2. Clone the `manubrium` repo from GitHub. A short path is best (see the NSIS note below), and keep
+   it out of OneDrive: it can move `node_modules` files to the cloud, which makes builds hang.
 3. Before the first commit, set the repo-local identity:
    ```
    git config user.name "Vijay"
@@ -64,6 +64,10 @@ This repo has no secret or personal files to copy over. Everything it needs is i
 | --- | --- |
 | Electron main | `electron/main.cjs`: window, HEVC + audio-track flags, display-sleep blocker, cursor watcher, IPC |
 | Read-ahead cache | `electron/streamCache.cjs`: `manubrium-stream://` link type that keeps an in-memory buffer ahead of the playhead (`streamBufferMB` setting) |
+| Desktop extras | `electron/update.cjs` (new version check), `vault.cjs` (encrypted sign-ins, Windows only), `discord.cjs` (needs an application ID in `CLIENT_ID`), `downloads.cjs` (offline files) |
+| Live connection | `src/lib/socket.js`, with `remote.js` (phone remote) and `together.js` (SyncPlay) on top; `activePlayer.js` is what they steer |
+| Subtitles | `src/lib/subtitles.js`: JASSUB for ASS, libbitsub for PGS/VobSub, plain text otherwise |
+| Going back | `src/lib/router.js` (per-entry memory, page transitions), `cache.js`, `components/Page.jsx` (scroll) |
 | Uninstall | `electron/uninstall.cjs`: self-uninstall on Windows (NSIS) and macOS |
 | Bridge | `electron/preload.cjs`: `window.manubrium` |
 | Jellyfin API | `src/api/client.js` (several accounts), `playback.js`, `deviceProfile.js` |
@@ -75,5 +79,5 @@ the player switches to a transcode at the same position on its own.
 
 ## Repo rules
 
-The repo is private but treated as public. Never commit tokens, names, emails, IPs or local paths.
+The repo is public. Never commit tokens, names, emails, IPs or local paths.
 Commit as `Vijay <vijay@example.invalid>`. No AI credit in commits, PRs or releases.
