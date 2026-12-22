@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { getItem, getItems } from '../api/client.js';
+import { playbackSettled } from '../api/playback.js';
+import { changedSince } from '../lib/cache.js';
+import { entryMemory } from '../lib/router.js';
 import { Card } from '../components/Card.jsx';
 import { Problem } from '../components/Problem.jsx';
 
 const PAGE = 60;
+const IMAGES = 'Primary,Thumb,Backdrop,Logo';
 const SORTS = [
   { id: 'SortName', label: 'Name', order: 'Ascending' },
   { id: 'DateCreated', label: 'Date added', order: 'Descending' },
@@ -30,19 +34,21 @@ function typesFor(collectionType) {
 }
 
 export function Library({ id }) {
-  const [lib, setLib] = useState(null);
-  const [items, setItems] = useState([]);
-  const [total, setTotal] = useState(null);
-  const [sort, setSort] = useState(SORTS[0]);
-  const [filter, setFilter] = useState('all');
+  const [mem] = useState(entryMemory); // everything below, kept for when you come back
+  const was = mem.library;
+  const [lib, setLib] = useState(was?.lib || null);
+  const [items, setItems] = useState(was?.items || []);
+  const [total, setTotal] = useState(was?.total ?? null);
+  const [sort, setSort] = useState(was?.sort || SORTS[0]);
+  const [filter, setFilter] = useState(was?.filter || 'all');
   const loading = useRef(false);
   const sentinel = useRef(null);
   const gen = useRef(0);
-  const shuffled = useRef(null); // Shuffle: the whole id order, fetched once so pages never repeat or skip
+  const shuffled = useRef(was?.shuffled || null); // Shuffle: the whole id order, fetched once so pages never repeat or skip
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    setLib(null);
+    if (was) return;
     getItem(id).then(setLib).catch(() => setLib({ Name: 'Library' }));
   }, [id]);
 
@@ -54,7 +60,7 @@ export function Library({ id }) {
       sortBy: sort.id === 'SortName' ? 'SortName' : `${sort.id},SortName`,
       sortOrder: sort.order,
       filters: filter === 'unplayed' ? 'IsUnplayed' : filter === 'favorites' ? 'IsFavorite' : filter === 'resumable' ? 'IsResumable' : undefined,
-      enableImageTypes: 'Primary,Thumb,Backdrop',
+      enableImageTypes: IMAGES,
       ...typesFor(lib?.CollectionType),
     }),
     [id, sort, filter, lib?.CollectionType],
@@ -74,7 +80,7 @@ export function Library({ id }) {
           shuffled.current = (all.Items || []).map((i) => i.Id);
         }
         const ids = shuffled.current.slice(items.length, items.length + PAGE);
-        const res = ids.length ? await getItems({ ids, enableImageTypes: 'Primary,Thumb,Backdrop' }) : {};
+        const res = ids.length ? await getItems({ ids, enableImageTypes: IMAGES }) : {};
         const byId = new Map((res.Items || []).map((i) => [i.Id, i]));
         page = ids.map((i) => byId.get(i)).filter(Boolean);
         if (g === gen.current) shuffled.current = shuffled.current.filter((i) => !ids.includes(i) || byId.has(i));
@@ -96,14 +102,39 @@ export function Library({ id }) {
   }, [lib, items.length, total, query, sort.id, failed]);
 
   // reset when library/sort/filter changes
+  const shownQuery = useRef(was ? query : null);
   useEffect(() => {
+    if (shownQuery.current === query) return; // came back to it as it was
+    shownQuery.current = query;
     gen.current++;
     loading.current = false;
     setItems([]);
     setTotal(null);
     setFailed(false);
     shuffled.current = null;
-  }, [id, sort, filter, lib?.CollectionType]);
+  }, [query]);
+
+  useEffect(() => {
+    if (total !== null) mem.library = { lib, items, total, sort, filter, shuffled: shuffled.current, at: mem.library?.at ?? Date.now() };
+  }, [mem, lib, items, total, sort, filter]);
+
+  // Back from a title: refresh the badges of anything watched or changed in the meantime.
+  useEffect(() => {
+    if (!was) return;
+    let alive = true;
+    playbackSettled().then(async () => {
+      const ids = was.items.map((i) => i.Id).filter((i) => changedSince(i, was.at));
+      if (!alive || !ids.length) return;
+      const res = await getItems({ ids: ids.slice(0, PAGE), enableImageTypes: IMAGES }).catch(() => null);
+      if (!alive || !res) return;
+      const byId = new Map(res.Items.map((i) => [i.Id, i]));
+      setItems((l) => l.map((i) => byId.get(i.Id) || i));
+      if (mem.library) mem.library.at = Date.now();
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (lib && total === null && items.length === 0) loadMore();

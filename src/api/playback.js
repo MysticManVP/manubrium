@@ -1,6 +1,7 @@
 // Playback negotiation: Direct Play → Direct Stream → Transcode (HLS).
 import { request, buildUrl, getAuth, deviceId, authHeader } from './client.js';
 import { buildDeviceProfile } from './deviceProfile.js';
+import { touch } from '../lib/cache.js';
 import { getSettings } from '../lib/settings.js';
 
 export const TICKS = 10_000_000;
@@ -148,7 +149,16 @@ export function trickplayFor(item, mediaSourceId) {
 // ---------- reporting ----------
 export const reportStart = (body) => request('/Sessions/Playing', { method: 'POST', body }).catch(() => {});
 export const reportProgress = (body) => request('/Sessions/Playing/Progress', { method: 'POST', body }).catch(() => {});
-export const reportStopped = (body) => request('/Sessions/Playing/Stopped', { method: 'POST', body }).catch(() => {});
+let stopping = Promise.resolve();
+export const reportStopped = (body) => {
+  const done = request('/Sessions/Playing/Stopped', { method: 'POST', body })
+    .catch(() => {})
+    .then(() => touch(body.ItemId));
+  stopping = Promise.race([done, new Promise((r) => setTimeout(r, 3000))]);
+  return done;
+};
+/** Resolves once the server knows where the last video was left, so progress can be refreshed. */
+export const playbackSettled = () => stopping;
 export const stopEncoding = (playSessionId) =>
   request('/Videos/ActiveEncodings', {
     method: 'DELETE',

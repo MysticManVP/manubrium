@@ -27,7 +27,7 @@ export function TopBar({ route, views }) {
     on();
     el.addEventListener('scroll', on, { passive: true });
     return () => el.removeEventListener('scroll', on);
-  }, [route.key]);
+  }, [route.entry]);
 
   const auth = getAuth();
   const avatar = userImage(auth);

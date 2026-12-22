@@ -115,13 +115,14 @@ h1, h2 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
 
 /* ---------- images ---------- */
 .img { position: relative; overflow: hidden; background-size: cover; background-position: center; background-color: rgba(255, 255, 255, 0.04); }
-.img img { width: 100%; height: 100%; object-fit: cover; display: block; opacity: 0; transition: opacity 0.5s var(--ease); }
+.img img { width: 100%; height: 100%; object-fit: cover; display: block; opacity: 0; transition: opacity 0.3s var(--ease); }
 .img img.loaded { opacity: 1; }
+.img img.instant { transition: none; }
 .img-empty { display: grid; place-items: center; background: linear-gradient(145deg, #1b1e2c, #11131c); color: var(--dim); text-align: center; padding: 10px; }
 
 /* ---------- shell ---------- */
-.shell { height: 100%; display: flex; flex-direction: column; position: relative; }
-.page-scroll { flex: 1; overflow-y: auto; overflow-x: hidden; scroll-behavior: smooth; animation: fadeOnly 0.35s var(--ease); }
+.shell { animation: fadeOnly 0.25s var(--ease); height: 100%; display: flex; flex-direction: column; position: relative; }
+.page-scroll { flex: 1; overflow-y: auto; overflow-x: hidden; scroll-behavior: smooth; }
 .page { min-height: 100%; padding-bottom: 80px; }
 
 .topbar {
@@ -217,11 +218,19 @@ h1, h2 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
 .hero-title { font-size: clamp(36px, 5vw, 64px); line-height: 1.02; margin-bottom: 14px; letter-spacing: -0.03em; }
 .hero-overview { color: var(--muted); font-size: 15.5px; line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; margin: 12px 0 22px; }
 .hero-dots { position: absolute; right: var(--pad); bottom: 138px; display: flex; gap: 8px; }
-.hero-dots button { width: 8px; height: 8px; border-radius: 99px; background: rgba(255, 255, 255, 0.3); transition: width 0.4s var(--ease), background 0.3s; }
-.hero-dots button.on { width: 26px; background: #fff; }
+.hero-dots { align-items: center; gap: 0; }
+.hero-dot { padding: 10px 4px; }
+.hero-dot span { display: block; width: 8px; height: 8px; border-radius: 99px; overflow: hidden; background: rgba(255, 255, 255, 0.3); transition: width 0.4s var(--ease), background 0.3s; }
+.hero-dot:hover span { background: rgba(255, 255, 255, 0.55); }
+.hero-dot.on span { width: 34px; }
+.hero-dot.on span:empty { background: #fff; }
+.hero-dot i { display: block; height: 100%; border-radius: 99px; background: #fff; transform-origin: left; animation: fill 9s linear both; }
+@keyframes fill { from { transform: translateX(-100%); } to { transform: none; } }
+.hero-toggle { width: 28px; height: 28px; margin-right: 4px; display: grid; place-items: center; border-radius: 50%; font-size: 13px; color: rgba(255, 255, 255, 0.75); }
+.hero-toggle:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
 
 .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; color: var(--muted); font-size: 14px; }
-.meta.badges { margin-top: 12px; gap: 6px; }
+.meta.badges { margin-top: 12px; gap: 6px; min-height: 22px; }
 .rating { display: inline-flex; align-items: center; gap: 4px; color: #ffd166; }
 .rating svg { font-size: 14px; }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
@@ -254,7 +263,6 @@ h1, h2 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
   position: relative; border-radius: var(--radius); overflow: hidden; background: var(--surface);
   transition: transform 0.35s var(--ease), box-shadow 0.35s var(--ease);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
-  transform: translateZ(0);
 }
 .card-poster .card-media { aspect-ratio: 2 / 3; }
 .card-thumb .card-media { aspect-ratio: 16 / 9; }
@@ -298,7 +306,6 @@ h1, h2 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(clamp(130px, 11vw, 180px), 1fr)); gap: 26px 18px; padding: 0 var(--pad); }
 .grid-thumb { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
 .grid-square { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
-.grid > .card { animation: fadeIn 0.4s var(--ease) both; }
 
 /* ---------- search ---------- */
 .search-box { display: flex; align-items: center; gap: 12px; margin: 0 var(--pad) 30px; padding: 0 20px; height: 60px; border-radius: 18px; font-size: 20px; }
@@ -481,11 +488,18 @@ input[type='range']::-webkit-slider-thumb { -webkit-appearance: none; width: 14p
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+  .hero-dots .hero-dot i { animation-duration: 9s !important; } /* the slideshow timer, if switched on */
 }
 
-/* Details: fade content only. Never animate a transform on an ancestor of the fixed
+/* Details: never animate a transform on an ancestor of the fixed
    backdrop - that re-parents position:fixed to the (tall) page and blows the image up. */
-.details-main, .details-rows { animation: fadeOnly 0.45s var(--ease) both; }
+.details-poster { view-transition-name: poster; }
+
+/* Changing screens: a quick crossfade, with a clicked poster growing into the title page (router.js). */
+::view-transition { pointer-events: none; }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: 0.2s; }
+::view-transition-group(poster) { animation-duration: 0.34s; animation-timing-function: var(--ease); }
+::view-transition-old(poster), ::view-transition-new(poster) { height: 100%; width: 100%; object-fit: cover; }
 
 /* ---------- account switcher (avatar menu) ---------- */
 .account-menu { min-width: 300px; }

@@ -9,6 +9,7 @@ import { Details } from './screens/Details.jsx';
 import { Search } from './screens/Search.jsx';
 import { Settings } from './screens/Settings.jsx';
 import { Player } from './screens/Player.jsx';
+import { Page } from './components/Page.jsx';
 import { ErrorBoundary } from './components/Problem.jsx';
 
 export default function App() {
@@ -85,9 +86,9 @@ export default function App() {
   return (
     <div className="shell" key={auth.key}>
       <TopBar route={route} views={views} />
-      <main className="page-scroll" key={route.key}>
+      <Page key={route.entry}>
         <ErrorBoundary>{page}</ErrorBoundary>
-      </main>
+      </Page>
     </div>
   );
 }

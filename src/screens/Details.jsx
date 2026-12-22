@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { getItem, getSeasons, getEpisodes, getSimilar, getItems, imageFor, personImage, setPlayed, setFavorite, getNextUp, request, getAuth } from '../api/client.js';
-import { getPlaybackInfo, resolveSource, reasonLabel } from '../api/playback.js';
+import { getPlaybackInfo, resolveSource, reasonLabel, playbackSettled } from '../api/playback.js';
 import { Problem } from '../components/Problem.jsx';
 import { Img } from '../components/Img.jsx';
 import { Row } from '../components/Row.jsx';
-import { Card, openItem, playItem } from '../components/Card.jsx';
+import { Card, openItem, playItem, posterFor } from '../components/Card.jsx';
 import { IconCheck, IconHeart, IconPlay, IconStar, IconBolt, IconReplay } from '../components/Icons.jsx';
 import { runtime, endsAt, mediaBadges, progressOf, episodeLabel } from '../lib/format.js';
-import { navigate } from '../lib/router.js';
+import { navigate, entryMemory } from '../lib/router.js';
+import { peek, put, load, touch } from '../lib/cache.js';
 
 function PlayMethod({ item }) {
   const [state, setState] = useState(null);
@@ -24,7 +25,7 @@ function PlayMethod({ item }) {
     return () => {
       alive = false;
     };
-  }, [item.Id]);
+  }, [item.Id, !!item.MediaSources?.length]);
   if (!state) return null;
   if (state.method === 'DirectPlay')
     return (
@@ -52,17 +53,23 @@ function PlayMethod({ item }) {
 }
 
 function EpisodeList({ series, seasonId: initialSeason, watchedAt }) {
-  const [seasons, setSeasons] = useState([]);
-  const [season, setSeason] = useState(initialSeason);
-  const [episodes, setEpisodes] = useState(null);
+  const [mem] = useState(entryMemory);
+  const [seasons, setSeasons] = useState(() => peek('seasons:' + series.Id) || []);
+  const [season, setSeasonState] = useState(mem.season || initialSeason);
+  const setSeason = (id) => {
+    mem.season = id; // so going back lands on the same one
+    setSeasonState(id);
+  };
+  const [episodes, setEpisodes] = useState(() => peek('episodes:' + season) || null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let alive = true;
-    getSeasons(series.Id).then((r) => {
+    playbackSettled().then(() => getSeasons(series.Id)).then((r) => {
       if (!alive) return;
       const list = r.Items || [];
+      put('seasons:' + series.Id, list);
       setSeasons(list);
       if (season && list.find((s) => s.Id === season)) return; // refreshed, or already chosen
       if (!initialSeason || !list.find((s) => s.Id === initialSeason)) {
@@ -75,16 +82,22 @@ function EpisodeList({ series, seasonId: initialSeason, watchedAt }) {
     };
   }, [series.Id, attempt, watchedAt]);
 
-  const shown = useRef(null); // season the current list belongs to
+  const shown = useRef(episodes ? season : null); // season the current list belongs to
   useEffect(() => {
     if (!season) return;
     let alive = true; // a slower answer for a season you've left must not replace this one
     setFailed(false);
-    if (shown.current !== season) setEpisodes(null);
-    getEpisodes(series.Id, season)
+    if (shown.current !== season) {
+      const known = peek('episodes:' + season);
+      setEpisodes(known || null);
+      shown.current = known ? season : null;
+    }
+    playbackSettled()
+      .then(() => getEpisodes(series.Id, season))
       .then((r) => {
         if (!alive) return;
         shown.current = season;
+        put('episodes:' + season, r.Items || []);
         setEpisodes(r.Items || []);
       })
       .catch(() => alive && setFailed(true));
@@ -167,10 +180,18 @@ function EpisodeList({ series, seasonId: initialSeason, watchedAt }) {
 }
 
 export function Details({ id, query }) {
-  const [item, setItem] = useState(null);
-  const [similar, setSimilar] = useState([]);
-  const [children, setChildren] = useState(null);
-  const [nextUp, setNextUpItem] = useState(null);
+  // Draw at once from what we have: the full page if seen before, or else the card that was clicked.
+  const [card] = useState(() => peek('card:' + id));
+  const [item, setItemState] = useState(() => peek('item:' + id) || card || null);
+  const setItem = (next) =>
+    setItemState((old) => {
+      const it = typeof next === 'function' ? next(old) : next;
+      if (it?.MediaSources || it?.People) put('item:' + id, it);
+      return it;
+    });
+  const [similar, setSimilar] = useState(() => peek('similar:' + id) || []);
+  const [children, setChildren] = useState(() => peek('children:' + id) || null);
+  const [nextUp, setNextUpItem] = useState(() => peek('nextup:' + id) || null);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [note, setNote] = useState('');
@@ -178,22 +199,26 @@ export function Details({ id, query }) {
 
   useEffect(() => {
     let alive = true;
-    setItem(null);
     setError('');
-    setNextUpItem(null);
-    setChildren(null);
-    getItem(id)
+    // keeps the answer for the next visit
+    const show = (key, set) => (r) => {
+      const value = key === 'nextup:' ? r.Items?.[0] || null : r.Items || [];
+      put(key + id, value);
+      if (alive) set(value);
+    };
+    playbackSettled()
+      .then(() => load('item:' + id, () => getItem(id), 60_000))
       .then((it) => {
         if (!alive) return;
-        setItem(it);
-        if (['Movie', 'Series'].includes(it.Type)) getSimilar(id).then((r) => alive && setSimilar(r.Items || [])).catch(() => {});
+        setItemState(it);
+        if (['Movie', 'Series'].includes(it.Type)) getSimilar(id).then(show('similar:', setSimilar)).catch(() => {});
         if (it.Type === 'Series')
           request('/Shows/NextUp', { query: { userId: getAuth().userId, seriesId: id, limit: 1, enableRewatching: true } })
-            .then((r) => alive && setNextUpItem(r.Items?.[0] || null))
+            .then(show('nextup:', setNextUpItem))
             .catch(() => {});
-        if (it.IsFolder && it.Type !== 'Series') getItems({ parentId: id, sortBy: 'SortName' }).then((r) => alive && setChildren(r.Items || [])).catch(() => {});
+        if (it.IsFolder && it.Type !== 'Series') getItems({ parentId: id, sortBy: 'SortName' }).then(show('children:', setChildren)).catch(() => {});
       })
-      .catch((e) => alive && setError(e.message));
+      .catch((e) => alive && !peek('item:' + id) && setError(e.message));
     return () => {
       alive = false;
     };
@@ -231,6 +256,7 @@ export function Details({ id, query }) {
       setNote('That change was not saved. Check your connection and try again.');
       return;
     }
+    touch(item.Id, item.SeriesId);
     if (kind === 'played') setWatchedAt((n) => n + 1);
     setItem((it) => ({ ...it, UserData: { ...it.UserData, ...(res || {}), [kind === 'played' ? 'Played' : 'IsFavorite']: next } }));
   };
@@ -243,7 +269,7 @@ export function Details({ id, query }) {
       </div>
       <div className="details-main">
         <div className="details-poster">
-          <Img src={poster} eager fallback={<span>{item.Name}</span>} />
+          <Img src={poster} under={card && posterFor(card, 300)?.url} eager fallback={<span>{item.Name}</span>} />
         </div>
         <div className="details-body">
           {item.Type === 'Episode' && (

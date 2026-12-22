@@ -13,6 +13,7 @@ import {
   reportStopped,
   stopEncoding,
 } from '../api/playback.js';
+import { touch } from '../lib/cache.js';
 import { getSettings, useSettings } from '../lib/settings.js';
 import { pickTracks } from '../lib/lang.js';
 import { navigate, back } from '../lib/router.js';
@@ -157,7 +158,10 @@ export function Player({ id, query }) {
       try {
         const it = keepItem || (await getItem(id));
         if (signal.aborted) return;
-        if (!keepItem) setItem(it);
+        if (!keepItem) {
+          setItem(it);
+          touch(it.Id, it.SeriesId);
+        }
         const ask = (o) =>
           getPlaybackInfo(id, {
             startTicks: Math.round(startSec * TICKS),
