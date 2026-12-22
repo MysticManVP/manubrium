@@ -42,11 +42,16 @@ async function assRenderer({ video, stream, source, itemId, signal }) {
     dispose();
     throw e;
   }
+  // It draws with each new video frame, and a paused video has none: draw the current one ourselves.
+  const drawPaused = () => {
+    if (!video.paused || video.readyState < 2 || !video.videoWidth) return;
+    r.manualRender({ mediaTime: video.currentTime, width: video.videoWidth, height: video.videoHeight, expectedDisplayTime: performance.now() }, true).catch(() => {});
+  };
   return {
     dispose,
     setDelay: (sec) => {
-      r.timeOffset = -sec;
-      if (video.paused && r._lastDemandTime) r.manualRender(r._lastDemandTime, true).catch(() => {});
+      r.timeOffset = -sec; // also called once at the start
+      drawPaused();
     },
   };
 }
