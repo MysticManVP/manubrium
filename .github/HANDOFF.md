@@ -1,6 +1,6 @@
 # Handoff: Manubrium desktop
 
-Where things stand, so work can continue on another machine. Last updated 2026-12-09.
+Where things stand, so work can continue on another machine. Last updated 2026-12-21.
 
 ## What it is
 
@@ -46,17 +46,14 @@ This repo has no secret or personal files to copy over. Everything it needs is i
   right-click → Open / `xattr -cr` step.
 - `"publish": null` in `package.json` is deliberate: builds carry no auto-update feed.
 
-## Current state (v0.1.0)
+## Current state (v0.2.0)
 
-- Release `v0.1.0` on GitHub has `Manubrium-Setup-0.1.0.exe`, `Manubrium-0.1.0-arm64.dmg` and
-  `Manubrium-0.1.0-x64.dmg`. All three are built from commit `0a7b654`. The `v0.1.0` tag itself
-  points at the earlier commit `332e211`.
-- The app used to be called **Lumen**. Every trace is gone: the folder, package name and appId
-  (now `app.manubrium.jellyfin`) were all renamed. Don't add "Lumen" back.
-- The appId change means installs from the very first 0.1.0 installer don't upgrade in place.
-  Uninstall them (Settings → Uninstall) before installing the new build.
-- The working tree is clean and in sync with `origin/main`. There are no TODO/FIXME markers in the
-  code.
+- Release `v0.2.0` has the Windows installer and both Mac dmgs, all built from the tagged commit.
+- `npm run dist` needs a checkout outside OneDrive.
+- Discord status is built but hidden until `CLIENT_ID` in `electron/discord.cjs` is set.
+- The app used to be called **Lumen**. Don't add that name back.
+- Installs from the very first 0.1.0 installer (old appId) don't upgrade in place. Uninstall them
+  first.
 
 ## Code map
 
