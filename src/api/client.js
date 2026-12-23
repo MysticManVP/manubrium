@@ -151,7 +151,9 @@ export function buildUrl(path, query, server = auth?.server) {
 export async function request(path, { method = 'GET', query, body, server, token, signal, device } = {}) {
   const from = auth?.key; // the account this request belongs to, even if the user switches meanwhile
   const srv = server ?? auth?.server;
-  const tok = token ?? (server ? undefined : auth?.token);
+  // null, not undefined: undefined would make authHeader fall back to the active account's token,
+  // and a server you are only signing in to must never see that
+  const tok = token ?? (server ? null : auth?.token);
   // requests to a specific server without a token are sign-in steps: use the new account's device id
   const dev = device || (server && !token ? pendingDevice || deviceId() : deviceId());
   const res = await fetch(buildUrl(path, query, srv), {

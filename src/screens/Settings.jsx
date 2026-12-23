@@ -133,7 +133,7 @@ function UninstallPanel() {
               <li>{info?.mode === 'portable' ? 'Delete the Manubrium portable .exe' : info?.mode === 'mac' ? 'Remove Manubrium.app from your Mac' : 'Remove the app, its shortcuts and its Apps & features entry'}</li>
               <li>Delete all settings, sign-ins, cache and playback data</li>
             </ul>
-            <p className="dim small">Your Jellyfin server and its media are not touched. This can't be undone.</p>
+            <p className="dim small">Downloaded movies and episodes stay in their folder. Your Jellyfin server and its media are not touched. This can't be undone.</p>
             {error && <div className="error">{error}</div>}
             <div className="actions modal-actions">
               <button className="btn btn-glass sm" disabled={busy} onClick={() => setConfirming(false)}>

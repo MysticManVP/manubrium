@@ -23,6 +23,27 @@ function safeName(s) {
     .replace(/[. ]+$/, '');
   return !clean || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(clean) ? `_${clean}` : clean;
 }
+// What a video may be saved as. The server names the type, and it must not be able to name a program.
+const VIDEO = new Set(['mkv', 'mp4', 'm4v', 'mov', 'webm', 'avi', 'ts', 'm2ts', 'mts', 'mpg', 'mpeg', 'wmv', 'asf', 'flv', 'ogv', 'ogm', 'vob', '3gp', 'divx']);
+const videoExt = (s) => (VIDEO.has(String(s || '').toLowerCase()) ? String(s).toLowerCase() : 'mkv');
+
+/** A copy of what the server said, without the sign-in tokens it puts in its links. */
+const withoutKeys = (v) =>
+  JSON.parse(JSON.stringify(v ?? null), (_k, x) => (typeof x === 'string' ? x.replace(/([?&])api_?key=[^&#\s]*&?/gi, '$1').replace(/[?&]$/, '') : x));
+
+const inside = (dir, parent) => {
+  const rel = path.relative(parent, dir);
+  return !rel || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+};
+/**
+ * The folder for downloads inside the one the user chose: one of its own, so deleting a download never touches
+ * anything else there. Never inside the program's folder (appDir), which updates and uninstalling clean up.
+ */
+function downloadRoot(chosen, appDir) {
+  const root = path.basename(chosen) === 'Manubrium' ? chosen : path.join(chosen, 'Manubrium');
+  return appDir && inside(root, appDir) ? path.join(path.dirname(appDir), 'Manubrium Downloads') : root;
+}
+
 const extOf = (s, fallback) => (/^[a-z0-9]{1,5}$/i.test(s || '') ? s.toLowerCase() : fallback);
 
 class Downloads {
@@ -38,7 +59,7 @@ class Downloads {
     this.root = null; // folder chosen by the user
     try {
       const saved = JSON.parse(fs.readFileSync(store, 'utf8'));
-      this.items = saved.items || [];
+      this.items = (saved.items || []).map((d) => ({ ...d, item: withoutKeys(d.item), source: withoutKeys(d.source) }));
       this.root = saved.root || null;
     } catch {
       /* first start */
@@ -90,14 +111,14 @@ class Downloads {
       id,
       account: String(job.account),
       itemId,
-      item: job.item,
-      source: job.source,
+      item: withoutKeys(job.item),
+      source: withoutKeys(job.source),
       size: Number(job.size) || 0,
       received: 0,
       status: 'queued',
       addedAt: Date.now(),
       dir,
-      file: `${name}.${extOf(job.container, 'mkv')}`,
+      file: `${name}.${videoExt(job.container)}`,
       parts: {},
       urls: {
         video: `${prefix}/Items/${itemId}/Download`,
@@ -305,4 +326,4 @@ class Downloads {
   }
 }
 
-module.exports = { Downloads, safeName };
+module.exports = { Downloads, safeName, downloadRoot };

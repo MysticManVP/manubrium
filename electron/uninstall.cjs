@@ -4,7 +4,7 @@
 //   • the installed program (runs the NSIS uninstaller silently → files, Start-menu/desktop
 //     shortcuts and the "Apps & features" entry), or the portable .exe itself
 //   • all app data: %APPDATA%\Manubrium (settings, sign-in, cookies, caches, local storage)
-//   • any leftover install folder
+//   • the install folder, if nothing else is in it. Files that aren't the app's (downloads) are kept.
 // The renderer signs the device out of its Jellyfin servers once run() has succeeded, in the
 // EXIT_MS before the app closes.
 
@@ -69,10 +69,11 @@ async function runMac() {
 
 function info() {
   if (process.platform === 'darwin') return macInfo();
-  const portableExe = process.env.PORTABLE_EXECUTABLE_FILE || null;
   const installDir = path.dirname(process.execPath);
   const uninstaller = path.join(installDir, `Uninstall ${app.getName()}.exe`);
-  const installed = !portableExe && fs.existsSync(uninstaller);
+  const installed = fs.existsSync(uninstaller);
+  // an installed copy can inherit this variable from another app that started it
+  const portableExe = (!installed && process.env.PORTABLE_EXECUTABLE_FILE) || null;
   return {
     supported: app.isPackaged && process.platform === 'win32' && (installed || !!portableExe),
     mode: portableExe ? 'portable' : installed ? 'installed' : 'dev',
@@ -83,7 +84,7 @@ function info() {
   };
 }
 
-const q = (s) => `'${String(s).replace(/'/g, "''")}'`; // PowerShell single-quoted literal
+const q = (s) => `'${String(s).replace(/['\u2018-\u201b]/g, '$&$&')}'`; // PowerShell single-quoted literal; it takes curly quotes for quotes too
 
 async function run() {
   if (process.platform === 'darwin') return runMac();
@@ -106,7 +107,8 @@ async function run() {
       // the NSIS uninstaller re-launches itself from %TEMP%; give it time to finish
       `$deadline = (Get-Date).AddSeconds(60)`,
       `while ((Test-Path ${q(path.join(i.installDir, path.basename(process.execPath)))}) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }`,
-      `Remove-Item -LiteralPath ${q(i.installDir)} -Recurse -Force`,
+      // only when empty: the folder can hold downloads or anything else the user put there
+      `try { [IO.Directory]::Delete(${q(i.installDir)}) } catch {}`,
     );
   }
   if (i.portableExe) {
@@ -141,4 +143,4 @@ async function run() {
   return true;
 }
 
-module.exports = { info, run };
+module.exports = { info, run, q };

@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { Downloads, safeName } = require('../electron/downloads.cjs');
+const { Downloads, safeName, downloadRoot } = require('../electron/downloads.cjs');
 Downloads.fast = true;
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'manubrium-dl-'));
@@ -96,6 +96,34 @@ test('carries on after a drop, a pause and a restart', async () => {
   assert.ok(fs.readFileSync(path.join(d.dir, d.file)).equals(FILE));
   assert.equal(s.seen.at(-1).from, 3e6);
   assert.ok(s.seen.at(-1).ifRange);
+});
+
+test('the server cannot name a program, and its tokens are not saved', async () => {
+  const { dl, make, job, home } = await setup();
+  for (const [i, bad] of ['exe', 'lnk', 'HTA', '', null, 'a/b'].entries()) assert.match(dl.get(dl.add({ ...job, item: { Id: `x${i}` }, container: bad })).file, /\.mkv$/);
+  assert.match(dl.get(dl.add({ ...job, item: { Id: 'y' }, container: 'MP4' })).file, /\.mp4$/);
+  const source = { Id: 's', MediaStreams: [{ DeliveryUrl: '/a.vtt?ApiKey=SECRET&x=1' }, { DeliveryUrl: '/b.vtt?x=1&api_key=SECRET' }], TranscodingUrl: '/m.m3u8?api_key=SECRET' };
+  const id = dl.add({ ...job, item: { Id: 'z' }, source });
+  assert.deepEqual(dl.get(id).source, { Id: 's', MediaStreams: [{ DeliveryUrl: '/a.vtt?x=1' }, { DeliveryUrl: '/b.vtt?x=1' }], TranscodingUrl: '/m.m3u8' });
+  const file = path.join(home, 'list.json');
+  assert.ok(!fs.readFileSync(file, 'utf8').includes('SECRET'));
+  // lists saved by older versions are cleaned when they are opened
+  const old = JSON.parse(fs.readFileSync(file, 'utf8'));
+  old.items[0].source = source;
+  fs.writeFileSync(file, JSON.stringify(old));
+  const again = make();
+  again.save();
+  assert.ok(!fs.readFileSync(file, 'utf8').includes('SECRET'));
+});
+
+test('downloads never go inside the program folder', () => {
+  const at = (...p) => path.join(tmp, ...p);
+  assert.equal(downloadRoot(at('films'), at('Manubrium')), at('films', 'Manubrium'));
+  assert.equal(downloadRoot(at('films', 'Manubrium'), null), at('films', 'Manubrium'));
+  assert.equal(downloadRoot(at(), at('Manubrium')), at('Manubrium Downloads'));
+  assert.equal(downloadRoot(at('Manubrium'), at('Manubrium')), at('Manubrium Downloads'));
+  assert.equal(downloadRoot(at('Manubrium', 'sub'), at('Manubrium')), at('Manubrium Downloads'));
+  assert.equal(downloadRoot(at('Manubrium2'), at('Manubrium')), at('Manubrium2', 'Manubrium'));
 });
 
 test('says why it stopped', async () => {

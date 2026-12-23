@@ -2,7 +2,7 @@ const { app, BrowserWindow, ipcMain, dialog, powerSaveBlocker, session, shell, p
 const streamCache = require('./streamCache.cjs');
 const vault = require('./vault.cjs');
 const discord = require('./discord.cjs');
-const { Downloads } = require('./downloads.cjs');
+const { Downloads, downloadRoot } = require('./downloads.cjs');
 
 // Custom scheme that serves direct-play files through the read-ahead cache.
 protocol.registerSchemesAsPrivileged([
@@ -43,7 +43,7 @@ function createWindow() {
 
   win.once('ready-to-show', () => win.show());
 
-  const devUrl = process.env.ELECTRON_START_URL;
+  const devUrl = app.isPackaged ? null : process.env.ELECTRON_START_URL; // development only
   if (devUrl) win.loadURL(devUrl);
   else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
 
@@ -78,7 +78,8 @@ answer('discord-available', () => discord.available());
 on('discord', (_e, video) => discord.set(video));
 
 let downloads = null; // created once the app is ready
-const downloadFolder = () => path.join(app.getPath('videos'), 'Manubrium');
+const appDir = app.isPackaged && process.platform === 'win32' ? path.dirname(process.execPath) : null;
+const downloadFolder = () => downloadRoot(app.getPath('videos'), appDir);
 answer('dl-list', () => downloads.list());
 answer('dl-add', (_e, job) => downloads.add(job));
 answer('dl-remove', (_e, id) => downloads.remove(id));
@@ -94,8 +95,7 @@ on('dl-show', () => {
 answer('dl-choose', async () => {
   const r = await dialog.showOpenDialog(win, { title: 'Where should downloads go?', defaultPath: downloads.root || downloadFolder(), properties: ['openDirectory', 'createDirectory'] });
   if (r.canceled || !r.filePaths[0]) return;
-  // a folder of its own, so deleting a download never touches anything else there
-  downloads.root = path.basename(r.filePaths[0]) === 'Manubrium' ? r.filePaths[0] : path.join(r.filePaths[0], 'Manubrium');
+  downloads.root = downloadRoot(r.filePaths[0], appDir);
   downloads.save();
 });
 

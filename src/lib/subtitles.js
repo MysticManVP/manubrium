@@ -84,8 +84,9 @@ async function imageRenderer({ video, stream, signal, scale }) {
 }
 
 async function getText(url, signal) {
-  const local = url.startsWith('manubrium-stream:');
-  const res = await fetch(url, { headers: local ? {} : { Authorization: authHeader() }, signal });
+  // the sign-in goes to your own server only: a track can also be a link to somewhere else
+  const own = new URL(url).origin === new URL(getAuth().server).origin;
+  const res = await fetch(url, { headers: own ? { Authorization: authHeader() } : {}, signal });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.text();
 }
