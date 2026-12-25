@@ -1,7 +1,7 @@
 {
   "name": "manubrium",
   "productName": "Manubrium",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "A fast, good-looking Jellyfin desktop client with direct play",
   "main": "electron/main.cjs",
   "private": true,
