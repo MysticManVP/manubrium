@@ -65,6 +65,7 @@ This repo has no secret or personal files to copy over. Everything it needs is i
 | Live connection | `src/lib/socket.js`, with `remote.js` (phone remote) and `together.js` (SyncPlay) on top; `activePlayer.js` is what they steer |
 | Subtitles | `src/lib/subtitles.js`: JASSUB for ASS, libbitsub for PGS/VobSub, plain text otherwise |
 | Going back | `src/lib/router.js` (per-entry memory, page transitions), `cache.js`, `components/Page.jsx` (scroll) |
+| Requests | `src/lib/requests.js`, `src/screens/Requests.jsx`; the server side is the separate `jellyfin-plugin-manubrium-requests` repo |
 | Uninstall | `electron/uninstall.cjs`: self-uninstall on Windows (NSIS) and macOS |
 | Bridge | `electron/preload.cjs`: `window.manubrium` |
 | Jellyfin API | `src/api/client.js` (several accounts), `playback.js`, `deviceProfile.js` |

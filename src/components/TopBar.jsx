@@ -4,6 +4,7 @@ import { navigate } from '../lib/router.js';
 import { getAuth, getAccounts, switchAccount, logout, userImage } from '../api/client.js';
 import { useUpdate, downloadUpdate } from '../lib/update.js';
 import { canDownload, useDownloads } from '../lib/downloads.js';
+import { useCanRequest } from '../lib/requests.js';
 import { Together } from './Together.jsx';
 import { IconDownload, IconHome, IconSearch, IconSettings, IconLogout, IconCheck, IconPlus } from './Icons.jsx';
 
@@ -34,6 +35,7 @@ export function TopBar({ route, views }) {
 
   const update = useUpdate();
   const downloading = useDownloads().filter((d) => ['queued', 'downloading'].includes(d.status)).length;
+  const can = useCanRequest();
   const auth = getAuth();
   const avatar = userImage(auth);
   const isActive = (name, id) => route.name === name && (!id || route.id === id);
@@ -60,6 +62,11 @@ export function TopBar({ route, views }) {
         {update.status === 'available' && (
           <button className="update-pill" onClick={downloadUpdate} title={`Download Manubrium ${update.latest}`}>
             <IconDownload /> Update
+          </button>
+        )}
+        {(can.movies || can.shows) && (
+          <button className={`add-pill ${isActive('request') ? 'active' : ''}`} onClick={() => navigate('/request')} aria-label="Add movies or shows" title="Add movies or shows">
+            <IconPlus /> Add<span className="add-more">movies or shows</span>
           </button>
         )}
         {canDownload && (

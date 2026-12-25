@@ -11,6 +11,8 @@ import { loadWatchlist } from './lib/watchlist.js';
 import { Downloads } from './screens/Downloads.jsx';
 import { startDownloads } from './lib/downloads.js';
 import { Search } from './screens/Search.jsx';
+import { Requests } from './screens/Requests.jsx';
+import { startRequests } from './lib/requests.js';
 import { Settings } from './screens/Settings.jsx';
 import { Page } from './components/Page.jsx';
 import { useNotice } from './lib/notice.js';
@@ -28,6 +30,7 @@ startTogether();
 startRemote();
 startDownloads();
 startSocket();
+startRequests();
 
 export default function App() {
   return (
@@ -115,6 +118,9 @@ function Screens() {
       break;
     case 'search':
       page = <Search />;
+      break;
+    case 'request':
+      page = <Requests />;
       break;
     case 'settings':
       page = <Settings />;

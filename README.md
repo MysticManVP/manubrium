@@ -37,6 +37,9 @@ decoder, the player switches to a transcode at the same position on its own.
 - **Watch together** (SyncPlay) with anyone on the server, in any app that supports it.
 - **Remote control** from the Jellyfin app on a phone.
 - **Watchlist** kept in your Jellyfin user preferences, so it follows your account.
+- **Add movies or shows**: ask for new titles through Seerr, without putting Seerr on the internet. Needs the
+  [Manubrium Requests](https://github.com/MysticManVP/jellyfin-plugin-manubrium-requests) plugin on the server;
+  the button shows only for people who may request.
 - **Quick Connect** sign-in, filters, cast pages, and tracks remembered per show.
 
 ## Player keys
