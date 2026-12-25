@@ -164,9 +164,9 @@ h1, h2 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
 .update-pill { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 14px; margin-right: 6px; border-radius: 99px; font-weight: 650; font-size: 13px; background: var(--accent-grad); color: #0a0b10; transition: transform 0.18s var(--ease); }
 .update-pill:hover { transform: translateY(-1px); }
 /* asking for new titles (Seerr, through the server) */
-.add-pill { display: inline-flex; align-items: center; gap: 5px; height: 34px; padding: 0 15px 0 11px; margin-right: 6px; border-radius: 99px; font-weight: 650; font-size: 13px; white-space: nowrap; background: var(--accent-grad); color: #0a0b10; box-shadow: 0 0 18px rgba(178, 141, 255, 0.35); transition: transform 0.18s var(--ease), box-shadow 0.25s; }
-.add-pill svg { font-size: 16px; stroke-width: 2.6; }
-.add-pill:hover, .add-pill.active { transform: translateY(-1px); box-shadow: 0 4px 24px rgba(178, 141, 255, 0.6); }
+.add-pill { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 14px 0 11px; margin-right: 6px; border: 1px solid rgba(255, 255, 255, 0.4); border-radius: 99px; font-weight: 550; font-size: 13.5px; white-space: nowrap; transition: background 0.2s, border-color 0.2s; }
+.add-pill svg { font-size: 16px; }
+.add-pill:hover, .add-pill.active { background: rgba(255, 255, 255, 0.1); border-color: rgba(255, 255, 255, 0.75); }
 @media (max-width: 1180px) { .add-more { display: none; } }
 .new-state { position: absolute; left: 8px; top: 8px; padding: 3px 9px; border-radius: 99px; background: rgba(8, 9, 14, 0.82); color: #fff; font-size: 11.5px; font-weight: 650; }
 .modal.ask { display: flex; gap: 22px; width: min(720px, 92vw); max-height: 86vh; outline: none; }

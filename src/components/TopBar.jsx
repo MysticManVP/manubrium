@@ -66,7 +66,7 @@ export function TopBar({ route, views }) {
         )}
         {(can.movies || can.shows) && (
           <button className={`add-pill ${isActive('request') ? 'active' : ''}`} onClick={() => navigate('/request')} aria-label="Add movies or shows" title="Add movies or shows">
-            <IconPlus /> Add<span className="add-more">movies or shows</span>
+            <IconPlus /> <span>Add<span className="add-more"> movies or shows</span></span>
           </button>
         )}
         {canDownload && (
