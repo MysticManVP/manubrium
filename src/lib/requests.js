@@ -52,8 +52,13 @@ export const useCanRequest = () =>
 export const getTrending = (page, signal) => request(`${BASE}/Trending`, { query: { page }, signal });
 export const searchNew = (query, page, signal) => request(`${BASE}/Search`, { query: { query, page }, signal });
 export const getNewSeasons = (id) => request(`${BASE}/Shows/${id}/Seasons`);
+// What Seerr knows about a title. Older plugins answer 404: then there is just less to show.
+const about = (type, id, more = '') => request(`${BASE}/${type === 'tv' ? 'Shows' : 'Movies'}/${id}${more}`).catch(() => null);
+export const getAbout = (type, id) => about(type, id);
+export const getRatings = (type, id) => about(type, id, '/Ratings');
 export const ask = (type, id, seasons) => request(BASE, { method: 'POST', body: { Type: type, Id: id, Seasons: seasons } });
 
-/** Posters come from TMDB's picture server. Anything that isn't a plain picture name is ignored. */
-export const newPoster = (path) =>
-  /^\/[\w-]+\.(jpg|png|webp)$/.test(path || '') ? { url: `https://image.tmdb.org/t/p/w342${path}` } : null;
+/** Pictures come from TMDB's picture server. Anything that isn't a plain picture name is ignored. */
+const picture = (path, size) => (/^\/[\w-]+\.(jpg|png|webp)$/.test(path || '') ? { url: `https://image.tmdb.org/t/p/${size}${path}` } : null);
+export const newPoster = (path) => picture(path, 'w342');
+export const newBackdrop = (path) => picture(path, 'w1280');
