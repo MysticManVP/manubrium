@@ -44,7 +44,7 @@ decoder, the player switches to a transcode at the same position on its own.
 
 ## Player keys
 
-`Space`/`K` play/pause · `←`/`→` ±10s (Shift ±30s) · `↑`/`↓` volume · `F` fullscreen · `M` mute ·
+`Space`/`K` play/pause · `←`/`→` skip back/forward (10s, or what you pick in Settings; Shift goes three times as far) · `↑`/`↓` volume · `F` fullscreen · `M` mute ·
 `N` next episode · `PgUp`/`PgDn` chapters · `<`/`>` speed · `Z`/`X` subtitle timing · `I` stats · `0–9` jump to that tenth of the video · `Esc` back
 
 ## License

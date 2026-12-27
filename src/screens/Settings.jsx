@@ -15,6 +15,26 @@ const BITRATES = [
   [4_000_000, '4 Mbps'],
 ];
 
+const SKIPS = [5, 10, 15, 20, 30, 45, 60];
+
+function SkipSetting({ label, hint, value, onChange }) {
+  return (
+    <label className="setting">
+      <div>
+        <div>{label}</div>
+        {hint && <div className="dim small">{hint}</div>}
+      </div>
+      <select className="select" value={value} onChange={(e) => onChange(Number(e.target.value))}>
+        {SKIPS.map((n) => (
+          <option key={n} value={n}>
+            {n} seconds
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 function Toggle({ label, hint, value, onChange }) {
   return (
     <label className="setting">
@@ -257,6 +277,8 @@ export function Settings() {
           </select>
         </label>
         <BufferSetting value={s.streamBufferMB} />
+        <SkipSetting label="Skip back" hint="How far the back button and the left arrow key go. With Shift, three times as far." value={s.skipBackSec} onChange={(v) => updateSettings({ skipBackSec: v })} />
+        <SkipSetting label="Skip forward" hint="The same, for the forward button and the right arrow key." value={s.skipForwardSec} onChange={(v) => updateSettings({ skipForwardSec: v })} />
         <Toggle label="Direct play MKV files" hint="Plays Matroska files untouched instead of remuxing." value={s.mkvDirectPlay} onChange={(v) => updateSettings({ mkvDirectPlay: v })} />
         <Toggle label="Allow HEVC (H.265)" hint={caps.hevc ? 'Hardware decoding detected.' : 'Not supported by this device.'} value={s.allowHevc && caps.hevc} onChange={(v) => updateSettings({ allowHevc: v })} />
         <Toggle label="Allow AV1" hint={caps.av1 ? 'Decoder available.' : 'Not supported by this device.'} value={s.allowAv1 && caps.av1} onChange={(v) => updateSettings({ allowAv1: v })} />

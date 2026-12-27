@@ -591,6 +591,7 @@ export function Player({ id, query }) {
   );
   const seekTo = useCallback((t) => (inGroup() ? togetherSeek(Math.min(t, total || t)) : seekHere(t)), [seekHere, total]);
   const seekBy = useCallback((d) => seekTo(position() + d), [seekTo, position]);
+  const { skipBackSec, skipForwardSec } = settings;
 
   const toggleFullscreen = useCallback(() => {
     if (document.fullscreenElement) document.exitFullscreen();
@@ -721,11 +722,11 @@ export function Player({ id, query }) {
           break;
         case 'ArrowLeft':
         case 'j':
-          seekBy(e.shiftKey ? -30 : -10);
+          seekBy(-skipBackSec * (e.shiftKey ? 3 : 1));
           break;
         case 'ArrowRight':
         case 'l':
-          seekBy(e.shiftKey ? 30 : 10);
+          seekBy(skipForwardSec * (e.shiftKey ? 3 : 1));
           break;
         case 'ArrowUp':
           e.preventDefault();
@@ -780,7 +781,7 @@ export function Player({ id, query }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [togglePlay, seekBy, seekTo, toggleFullscreen, exit, playNext, poke, flash, menu, total, stepChapter, setSpeed, speed, nudgeSubs]);
+  }, [togglePlay, seekBy, seekTo, toggleFullscreen, exit, playNext, poke, flash, menu, total, stepChapter, setSpeed, speed, nudgeSubs, skipBackSec, skipForwardSec]);
 
   // ---------- media segments (skip intro) & up next ----------
   const activeSegment = useMemo(() => {
@@ -1075,11 +1076,11 @@ export function Player({ id, query }) {
             <button className="icon-btn big" onClick={togglePlay} aria-label={paused ? 'Play' : 'Pause'}>
               {paused ? <IconPlay /> : <IconPause />}
             </button>
-            <button className="icon-btn" onClick={() => seekBy(-10)} aria-label="Back 10 seconds">
-              <IconReplay />
+            <button className="icon-btn" onClick={() => seekBy(-skipBackSec)} aria-label={`Back ${skipBackSec} seconds`}>
+              <IconReplay seconds={skipBackSec} />
             </button>
-            <button className="icon-btn" onClick={() => seekBy(10)} aria-label="Forward 10 seconds">
-              <IconForward />
+            <button className="icon-btn" onClick={() => seekBy(skipForwardSec)} aria-label={`Forward ${skipForwardSec} seconds`}>
+              <IconForward seconds={skipForwardSec} />
             </button>
             {nextEp && (
               <button className="icon-btn" onClick={playNext} aria-label="Next episode" title={`Next: ${nextEp.Name}`}>

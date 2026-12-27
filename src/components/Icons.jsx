@@ -33,8 +33,15 @@ export const IconExitFullscreen = P('M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-
 export const IconSubtitles = P(<><rect x="2" y="5" width="20" height="14" rx="2" /><path d="M7 15h4M15 15h2M7 11h2M13 11h4" /></>);
 export const IconAudio = P(<><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></>);
 export const IconGauge = P(<><path d="M12 14l4-4" /><path d="M3.3 19a10 10 0 1 1 17.4 0" /></>);
-export const IconReplay = P(<><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /><text x="12" y="15.5" fontSize="7" textAnchor="middle" fill="currentColor" stroke="none" fontWeight="700">10</text></>);
-export const IconForward = P(<><path d="M21 12a9 9 0 1 1-3-6.7L21 8" /><path d="M21 3v5h-5" /><text x="12" y="15.5" fontSize="7" textAnchor="middle" fill="currentColor" stroke="none" fontWeight="700">10</text></>);
+// The number of seconds, when given, is written inside the arrow.
+const Around = (d) => ({ seconds, ...props }) => (
+  <svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>
+    <path d={d} />
+    {seconds && <text x="12" y="15.5" fontSize="7" textAnchor="middle" fill="currentColor" stroke="none" fontWeight="700">{seconds}</text>}
+  </svg>
+);
+export const IconReplay = Around('M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5');
+export const IconForward = Around('M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5');
 export const IconSkipNext = F('M5 4.5v15a1 1 0 0 0 1.5.86L17 14v5.5h2v-15h-2V10L6.5 3.64A1 1 0 0 0 5 4.5z');
 export const IconLogout = P('M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9');
 export const IconStar = F('M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z');

@@ -45,8 +45,8 @@ function playstate({ Command, SeekPositionTicks }) {
     case 'NextTrack': return p.next();
     case 'PreviousTrack': return p.previous();
     case 'Seek': return seek((SeekPositionTicks || 0) / TICKS);
-    case 'Rewind': return seek(p.position() - 10);
-    case 'FastForward': return seek(p.position() + 30);
+    case 'Rewind': return seek(p.position() - getSettings().skipBackSec);
+    case 'FastForward': return seek(p.position() + getSettings().skipForwardSec);
   }
 }
 

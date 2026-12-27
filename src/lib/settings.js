@@ -8,6 +8,8 @@ const DEFAULTS = {
   allowAv1: true,
   autoplayNext: true,
   autoSkipIntro: false,
+  skipBackSec: 10, // one press of the player's back button or left arrow
+  skipForwardSec: 10,
   remoteControl: true, // let the Jellyfin app on a phone control this one
   discord: false, // show what you're watching on Discord
   checkUpdates: true, // ask GitHub whether there is a newer version
